@@ -385,11 +385,23 @@ struct MenuBarContent: View {
     /// The row Open Scriber became: the app's name as a heading, its version
     /// beneath, and the badge saying what a click does.
     private var header: some View {
-        Button { openMain(destination: .dictation) } label: {
-            Text("Scriber").font(.title3).fontWeight(.semibold)
-            Text("\(AppCoordinator.displayVersion(AppCoordinator.runningVersion)) (\(AppCoordinator.runningBuild))")
-        }
-        .badge(Text("Open"))
+        // Do not: split the version into a second `Text`, which the menu draws as
+        // the item's subtitle. Any update to the open menu — a dictation starting
+        // under it — redrew the title without the subtitle until the row was
+        // hovered. One attributed title is redrawn whole.
+        Button { openMain(destination: .dictation) } label: { Text(Self.headerTitle) }
+            .badge(Text("Open"))
+    }
+
+    private static var headerTitle: AttributedString {
+        var name = AttributedString("Scriber")
+        name.font = .title3.weight(.semibold)
+        var version = AttributedString(
+            "\n\(AppCoordinator.displayVersion(AppCoordinator.runningVersion)) (\(AppCoordinator.runningBuild))"
+        )
+        version.font = .subheadline
+        version.foregroundColor = .secondary
+        return name + version
     }
 
     /// In the header's group, without a divider of their own: they are about the
@@ -453,19 +465,20 @@ struct MenuBarContent: View {
 
     @ViewBuilder private var dictationRows: some View {
         let coordinator = runtime.coordinator
-        if case .recording = coordinator.phase {
-            Button("Stop Dictation") { coordinator.startHandsFreeFromMenu() }
-        } else if coordinator.hasDictationWorkInFlight {
-            Button("Transcribing…") {}
-                .disabled(true)
-        } else {
-            Button("Start Dictation") { coordinator.startHandsFreeFromMenu() }
-                .badge(Text(runtime.preferences.dictationShortcut.displayName))
-                .disabled(coordinator.updateStep?.isWorking == true)
+        let isRecording = { if case .recording = coordinator.phase { true } else { false } }()
+        let isFinishing = !isRecording && coordinator.hasDictationWorkInFlight
+        // Measured: 373 ms from releasing the mouse on this item to its action
+        // running, every one of them macOS closing the menu, then 20 ms to the
+        // pill. A menu-style `MenuBarExtra` is told nothing sooner, so the
+        // shortcut stays the fast way in, and a press inside that gap wins.
+        Button(isRecording ? "Stop Dictation" : isFinishing ? "Transcribing…" : "Start Dictation") {
+            coordinator.startHandsFreeFromMenu()
         }
+        .badge(isRecording || isFinishing ? nil : Text(runtime.preferences.dictationShortcut.displayName))
+        .disabled(isFinishing || coordinator.updateStep?.isWorking == true)
         Menu("Recent Dictations") {
             ForEach(recentDictations) { record in
-                Button { coordinator.copyToClipboard(record) } label: {
+                Button { coordinator.copyFromMenu(record) } label: {
                     Label(Self.recentDictationTitle(record.text ?? ""), systemImage: "doc.on.doc")
                 }
                 .labelStyle(.titleAndIcon)

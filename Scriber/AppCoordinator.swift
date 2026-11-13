@@ -1344,6 +1344,16 @@ final class AppCoordinator: ObservableObject {
         NSPasteboard.general.setString(text, forType: .string)
     }
 
+    /// Recent Dictations in the status menu: copies, and says so with the short
+    /// Copied pill a History retry ends on — but only while the pill is free, so
+    /// a dictation, its notice or an update step is never covered by a receipt.
+    func copyFromMenu(_ record: DictationRecord) {
+        copyToClipboard(record)
+        guard !hasDictationWorkInFlight, !isPillPresented else { return }
+        pill.setPreferredScreen(nil)
+        setPhase(.transcriptCopied)
+    }
+
     /// Deletes a dictation now, and teaches `undoManager` how to put it back.
     ///
     /// Nothing is deferred and nothing is pending: this is the model Finder and
