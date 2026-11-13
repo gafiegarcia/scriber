@@ -4,7 +4,16 @@ This file records intentionally identified Scriber releases and prerelease snaps
 
 ## Unreleased
 
+### Added
+
+- **A redesigned menu bar menu.** It opens with Scriber's name and version, and clicking that row opens the app. **Start Dictation** starts a hands-free dictation without the shortcut, which it shows beside it. **Recent Dictations** lists your last five transcripts; choose one to copy it. **ElevenLabs credits** shows how much you have left, and **Check for Updates…** and **Settings…** sit at the bottom. The two grey lines about holding and tapping the shortcut are gone.
+- **See what changed after an update.** For a day or so after Scriber updates, the menu bar menu reads **Updated to vX**; click it for the release notes, and it goes away.
+- **Check for Updates…** is also in the Scriber menu, below **About Scriber**.
+- **Updates you ask for show their progress.** Choosing **Check for Updates…** or **Update to vX** shows Scriber's pill at the bottom of the screen: checking, then whether you are up to date, and if not, **What's New** and **Download**, then **Relaunch Now** once it is ready. Press Escape to hide it at any point; it comes back when there is something new to say. While Scriber is checking or downloading, the dictation shortcut waits — pressing it shows you why — and an update never interrupts a dictation or the notice after one. Updates Scriber installs by itself stay as quiet as before.
+
 ### Changed
+
+- **Install Now** in Settings → General is now **Relaunch Now**.
 
 - **An update leaves your windows as they were.** When Scriber updates and restarts, it now brings back exactly the windows you had open — the main window, Settings, both or neither — whether it updated by itself at the lock screen or because you chose **Update** or **Install**. They return behind whatever you are working in, and the app you were typing in keeps the keyboard. Before, choosing **Update** always brought the main window back, even if you had closed it. This takes effect from the update after this one, since it is the version being replaced that notes which windows were open.
 

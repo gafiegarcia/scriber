@@ -15,6 +15,13 @@ final class SoftwareUpdater: NSObject, ObservableObject {
     @Published private(set) var offer: UpdateOffer = .none
     @Published private(set) var isChecking = false
     @Published private(set) var checkError: String?
+    /// The check or update the user started from a menu, which the pill shows.
+    /// `nil` once it has ended — dismissed, replaced by a dictation, or never begun.
+    @Published private(set) var flow: UpdateFlowStep?
+    /// Sparkle's own answer to whether a check may start. False while it is
+    /// downloading something in the background, which a menu check would only
+    /// collide with.
+    @Published private(set) var canCheck = false
 
     private static let log = Logger(subsystem: "com.gafiegarcia.scriber", category: "updates")
     private static let checkInterval: TimeInterval = 60 * 60 * 24
@@ -39,6 +46,9 @@ final class SoftwareUpdater: NSObject, ObservableObject {
     private var waitTimer: Timer?
     private var screenLocked = false
     private var informationOnlyURL: URL?
+    /// Download pressed in the flow: download, then stop at Ready and ask,
+    /// whatever the switch says.
+    private var flowStagesDownload = false
 
     init(preferences: Preferences, dictationWorkInFlight: @escaping () -> Bool) {
         self.preferences = preferences
@@ -63,6 +73,11 @@ final class SoftwareUpdater: NSObject, ObservableObject {
 
         // `$` publishes before the property changes, so the new value is the
         // one handed in rather than the one read back.
+        updater.publisher(for: \.canCheckForUpdates, options: [.initial, .new])
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] value in self?.canCheck = value }
+            .store(in: &cancellables)
+
         preferences.$automaticallyUpdate
             .dropFirst()
             .removeDuplicates()
@@ -93,8 +108,45 @@ final class SoftwareUpdater: NSObject, ObservableObject {
         updater.checkForUpdates()
     }
 
-    /// Install and Install Now, and the menu bar's update item: download if need
-    /// be, then install and relaunch as soon as no dictation is in flight.
+    /// Check for Updates… in either menu, and Try Again after a failed check.
+    /// Stops at Available whatever the switch says: a check the user asked for
+    /// asks before it downloads.
+    func beginCheckFlow() {
+        guard let updater, updater.canCheckForUpdates, flow?.isWorking != true else { return }
+        checkError = nil
+        flowStagesDownload = false
+        flow = .checking
+        updater.checkForUpdates()
+    }
+
+    /// Download on the pill, **Update to vX** in the menu, and Try Again after a
+    /// failed download: download, then stop at Ready and ask.
+    func beginDownloadFlow() {
+        guard let updater, flow?.isWorking != true,
+              let version = offer.version ?? flow?.version else { return }
+        if let informationOnlyURL {
+            NSWorkspace.shared.open(informationOnlyURL)
+            flow = nil
+            return
+        }
+        guard updater.canCheckForUpdates else { return }
+        checkError = nil
+        flowStagesDownload = true
+        flow = .downloading(version: version)
+        offer = .downloading(version: version)
+        updater.checkForUpdates()
+    }
+
+    /// The pill was dismissed or replaced while its step only waited on the
+    /// user. A step still working carries on, and its next step comes back.
+    func endFlow() {
+        guard let flow, !flow.isWorking else { return }
+        self.flow = nil
+    }
+
+    /// Install Now in Settings, Install with the switch off, and Relaunch Now in
+    /// the pill and the menu: download if need be, then install and relaunch as
+    /// soon as nothing a dictation started is still running.
     func install() {
         if let informationOnlyURL, case .available = offer {
             NSWorkspace.shared.open(informationOnlyURL)
@@ -232,7 +284,9 @@ extension SoftwareUpdater: SPUUserDriver {
         if appcastItem.isInformationOnlyUpdate {
             informationOnlyURL = appcastItem.infoURL ?? UpdateLinks.releasePage(version: update.version)
             installRequested = false
+            flowStagesDownload = false
             offer = .available(version: update.version)
+            if flow != nil { flow = .available(version: update.version) }
             reply(.dismiss)
             return
         }
@@ -245,6 +299,14 @@ extension SoftwareUpdater: SPUUserDriver {
         }
 
         switch state.stage {
+        case .notDownloaded where flowStagesDownload:
+            offer = .downloading(version: update.version)
+            flow = .downloading(version: update.version)
+            reply(.install)
+        case .notDownloaded where flow == .checking:
+            offer = .available(version: update.version)
+            flow = .available(version: update.version)
+            reply(.dismiss)
         case .notDownloaded:
             if preferences.automaticallyUpdate {
                 // A check the user made with the switch on: download now, and
@@ -260,6 +322,8 @@ extension SoftwareUpdater: SPUUserDriver {
             }
         case .downloaded, .installing:
             markStaged(update)
+            flowStagesDownload = false
+            if flow != nil { flow = .ready(version: update.version) }
             // The installer is kept, and installs when Scriber quits.
             reply(.dismiss)
         @unknown default:
@@ -275,20 +339,25 @@ extension SoftwareUpdater: SPUUserDriver {
         isChecking = false
         checkError = nil
         installRequested = false
+        flowStagesDownload = false
         if case .available = offer { offer = .none }
         if case .downloading = offer { offer = .none }
+        if flow != nil { flow = .upToDate }
         acknowledgement()
     }
 
     func showUpdaterError(_ error: any Error, acknowledgement: @escaping () -> Void) {
         isChecking = false
         installRequested = false
+        flowStagesDownload = false
         Self.log.error("update failed: \(error.localizedDescription, privacy: .public)")
         if case .downloading(let version) = offer {
             offer = .available(version: version)
             checkError = "Could not download \(AppCoordinator.displayVersion(version))."
+            if flow != nil { flow = .downloadFailed(version: version) }
         } else {
             checkError = "Could not reach GitHub to check for updates."
+            if flow != nil { flow = .checkFailed }
         }
         acknowledgement()
     }
@@ -308,9 +377,13 @@ extension SoftwareUpdater: SPUUserDriver {
             installWhenIdle(lockBound: false) { reply(.install) }
             return
         }
-        if let sessionUpdate { markStaged(sessionUpdate) }
-        // The installer is kept, and installs when Scriber quits; a lock, or
-        // Install Now, resumes it through `installNow`.
+        if let sessionUpdate {
+            markStaged(sessionUpdate)
+            if flow != nil { flow = .ready(version: sessionUpdate.version) }
+        }
+        flowStagesDownload = false
+        // Platform: dismissing keeps the installer, which Sparkle may run when
+        // Scriber quits; a lock, or Relaunch Now, resumes it through `installNow`.
         reply(.dismiss)
     }
 
@@ -353,6 +426,21 @@ extension SoftwareUpdater: SPUUpdaterDelegate {
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
         isChecking = false
+        // Do not: remove this because no path is known to reach it. Every cycle
+        // ends here, so a flow still working was never answered, and a flow left
+        // working holds the shortcut off until relaunch.
+        switch flow {
+        case .checking:
+            Self.log.error("update check ended without an answer")
+            flow = .checkFailed
+        case .downloading(let version):
+            Self.log.error("update download ended without an answer")
+            if case .downloading = offer { offer = .available(version: version) }
+            flow = .downloadFailed(version: version)
+        default:
+            break
+        }
+        flowStagesDownload = false
         // Only a check that got an answer counts, so an install that has never
         // reached the appcast does not claim to be current.
         if error == nil || Self.isNoUpdate(error) { preferences.lastUpdateCheck = Date() }

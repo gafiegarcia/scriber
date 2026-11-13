@@ -473,10 +473,34 @@ final class AppRuntime: ObservableObject {
             servicesAllowed: !isUITesting
         )
         self.coordinator = coordinator
-        softwareUpdater = SoftwareUpdater(
+        let softwareUpdater = SoftwareUpdater(
             preferences: preferences,
-            dictationWorkInFlight: { [coordinator] in coordinator.hasDictationWorkInFlight }
+            dictationWorkInFlight: { [coordinator] in coordinator.blocksUpdate }
         )
+        self.softwareUpdater = softwareUpdater
+        // Platform: `$flow` publishes the new value before the property takes
+        // it, which is why the step is handed over rather than read back.
+        softwareUpdater.$flow
+            .sink { [weak coordinator] step in coordinator?.presentUpdateStep(step) }
+            .store(in: &cancellables)
+        coordinator.onUpdatePillRetired = { [weak softwareUpdater] in softwareUpdater?.endFlow() }
+        coordinator.onUpdatePillAction = { [weak softwareUpdater] action in
+            guard let softwareUpdater else { return }
+            switch action {
+            case .whatsNew(let version):
+                NSWorkspace.shared.open(UpdateLinks.releasePage(version: version))
+            case .download:
+                softwareUpdater.beginDownloadFlow()
+            case .relaunch:
+                softwareUpdater.install()
+            case .tryAgain:
+                if case .downloadFailed = softwareUpdater.flow {
+                    softwareUpdater.beginDownloadFlow()
+                } else {
+                    softwareUpdater.beginCheckFlow()
+                }
+            }
+        }
         if isUITesting {
             preferences.onboardingDismissed = !AppLaunchConfiguration.showsOnboarding
             if AppLaunchConfiguration.presentsInvalidKeyPill {
@@ -541,6 +565,26 @@ final class AppRuntime: ObservableObject {
             Task { @MainActor [softwareUpdater] in softwareUpdater.start() }
         }
     }
+
+    /// Check for Updates… in either menu. Refused while a dictation owns the
+    /// pill, which the status menu also shows by disabling the item. The app
+    /// menu's copy cannot: its conditions go stale while the main window is
+    /// closed, for the reason `MainWindowCommands` gives.
+    func checkForUpdatesFromMenu() {
+        guard !coordinator.blocksUpdate else { return }
+        softwareUpdater.beginCheckFlow()
+    }
+}
+
+/// **Check for Updates…** directly below **About Scriber**.
+struct CheckForUpdatesCommands: Commands {
+    let runtime: AppRuntime
+
+    var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Check for Updates…") { runtime.checkForUpdatesFromMenu() }
+        }
+    }
 }
 
 @main
@@ -585,6 +629,7 @@ struct ScriberApp: App {
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             MainWindowCommands(runtime: runtime)
+            CheckForUpdatesCommands(runtime: runtime)
             CommandGroup(replacing: .appTermination) {
                 Button("Quit Scriber") { NSApp.terminate(nil) }
                     .keyboardShortcut("q", modifiers: .command)
@@ -710,7 +755,9 @@ struct ScriberApp: App {
                 }
             )
         ) {
-            MenuBarContent().environmentObject(runtime)
+            MenuBarContent()
+                .environmentObject(runtime)
+                .modelContainer(runtime.container)
         } label: {
             menuBarLabel
         }

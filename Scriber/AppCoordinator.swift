@@ -82,6 +82,18 @@ final class AppCoordinator: ObservableObject {
     }
 
     @Published private(set) var phase: AppPhase = .idle
+    /// The check or update the user started from a menu, handed over from
+    /// `SoftwareUpdater.flow`. Held here because a press has to read it: a
+    /// dictation cannot start while it is working.
+    @Published private(set) var updateStep: UpdateFlowStep?
+    /// Whether the pill is on screen. `phase` keeps a notice's value after the
+    /// notice dismisses itself, so it cannot answer this alone.
+    @Published private(set) var isPillPresented = false
+    /// What the update pill's buttons ask for.
+    var onUpdatePillAction: ((UpdatePillAction) -> Void)?
+    /// The update pill went away while its step only waited on the user —
+    /// dismissed, timed out, or replaced by a dictation — which ends the flow.
+    var onUpdatePillRetired: (() -> Void)?
     @Published private(set) var accessibilityGranted = AXIsProcessTrusted()
     @Published private(set) var microphoneGranted = AudioRecorder.microphoneAuthorized
     @Published private(set) var microphonePermissionState = AudioRecorder.microphonePermissionState
@@ -297,6 +309,8 @@ final class AppCoordinator: ObservableObject {
         pill.model.onCancelRecording = { [weak self] in self?.handleHandsFreePillAction(.cancel) }
         pill.model.onConfirmRecording = { [weak self] in self?.handleHandsFreePillAction(.confirm) }
         pill.model.onDismiss = { [weak self] in _ = self?.dismissVisiblePill() }
+        pill.model.onUpdateAction = { [weak self] action in self?.onUpdatePillAction?(action) }
+        pill.onPresentationChanged = { [weak self] presented in self?.pillPresentationChanged(presented) }
         recorder.onEndedByDevice { [weak self] completed, deviceName in
             self?.endDictationLosingItsInput(completed, deviceName: deviceName)
         }
@@ -485,6 +499,7 @@ final class AppCoordinator: ObservableObject {
         case .noAudioSignal: "No microphone signal"
         case .inputVolumeZero: InputVolumeCopy.zeroTitle
         case .message(let value): value
+        case .update: shortcutMonitorAvailable ? "Ready" : "Shortcut access needed"
         }
     }
 
@@ -902,6 +917,27 @@ final class AppCoordinator: ObservableObject {
             || retryingRecordID != nil || isDeliveringTranscript
     }
 
+    /// Whether a check, a download or a relaunch must wait: while a dictation is
+    /// in flight, and while its last notice is still on screen. A relaunch then
+    /// would take a Retry or a Recover away mid-read, and a check would replace it.
+    var blocksUpdate: Bool {
+        hasDictationWorkInFlight || (isPillPresented && !phase.isUpdate)
+    }
+
+    /// Shows what a check or update the user started has reached. Mutual
+    /// exclusion keeps a dictation from owning the pill here: none can start
+    /// while an update is working, and none can begin one while it is unfinished.
+    func presentUpdateStep(_ step: UpdateFlowStep?) {
+        updateStep = step
+        guard let step else {
+            if case .update = phase { setPhase(.idle) }
+            return
+        }
+        guard !blocksUpdate else { return }
+        pill.setPreferredScreen(nil)
+        setPhase(.update(step))
+    }
+
     /// Sends the user back through onboarding. Only the flag is cleared — the key,
     /// grants, and history stay, and onboarding reads current state, so each step
     /// presents as already satisfied rather than asking again.
@@ -1122,6 +1158,10 @@ final class AppCoordinator: ObservableObject {
         // window is short enough that only a deliberate attempt lands in it, and a
         // notice about it would be more disruptive than the press being dropped.
         if case .pressed = action, isDeliveringTranscript { return }
+        if case .pressed = action, gate.isIdle, let updateStep, updateStep.isWorking {
+            setPhase(.update(updateStep))
+            return
+        }
         if gate.isIdle, case .pressed = action {
             guard phase.acceptsRecordingStart else { return }
         }
@@ -1223,7 +1263,7 @@ final class AppCoordinator: ObservableObject {
     func startHandsFreeFromMenu() {
         guard preferences.servicesEnabled else { return }
         if gate.isIdle {
-            guard phase.acceptsRecordingStart else { return }
+            guard phase.acceptsRecordingStart, updateStep?.isWorking != true else { return }
             apply(gate.apply(.startRequested(mode: .locked)))
         } else {
             apply(gate.apply(.stopRequested))
@@ -2707,7 +2747,24 @@ final class AppCoordinator: ObservableObject {
         setPhase(.idle)
     }
 
+    /// A notice that times out leaves `phase` as it was, so an update step that
+    /// only waited on the user is retired here as well as in `setPhase`.
+    private func pillPresentationChanged(_ presented: Bool) {
+        isPillPresented = presented
+        if !presented, case .update(let step) = phase, !step.isWorking {
+            onUpdatePillRetired?()
+        }
+    }
+
     private func setPhase(_ phase: AppPhase) {
+        // Do not: retire before this phase is set. Retiring ends the flow, and an
+        // ended flow asks for `.idle` while `.update` is still the phase, which
+        // would land on top of the phase being set here.
+        let retiresUpdate: Bool = {
+            guard case .update(let step) = self.phase, !step.isWorking else { return false }
+            return !phase.isUpdate
+        }()
+        defer { if retiresUpdate { onUpdatePillRetired?() } }
         // The meter re-enters here ten times a second with a fresh level and
         // elapsed time. `ObservableObject` publishes per object, and `AppRuntime`
         // forwards this one's `objectWillChange` to every view holding it, so a

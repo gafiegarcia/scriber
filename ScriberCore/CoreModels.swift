@@ -656,12 +656,21 @@ public enum AppPhase: Equatable, Sendable {
     /// is tinted to say so.
     case dictationBlockedBySecureField(text: String, message: String)
     case message(String)
+    /// A check or update the user started from a menu. Not a dictation, and not
+    /// busy in `isBusy`'s sense: whether a press may start one while an update is
+    /// working is the coordinator's to decide, from `UpdateFlowStep.isWorking`.
+    case update(UpdateFlowStep)
 
     public var isBusy: Bool {
         switch self {
         case .recording, .transcribing: true
         default: false
         }
+    }
+
+    public var isUpdate: Bool {
+        if case .update = self { return true }
+        return false
     }
 
     /// Every phase that is not a dictation in flight is a resting phase: the notice
@@ -1052,6 +1061,7 @@ public extension AppPhase {
         case .noAudioSignal: "noSignal"
         case .inputVolumeZero: "inputVolumeZero"
         case .message: "message"
+        case .update: "update"
         }
     }
 
@@ -1091,6 +1101,7 @@ public extension AppPhase {
              .credentialsUnusable, .transcriptionFailed, .dictationFailed, .noSpeechDetected, .retryFoundNoWords,
              .noAudioSignal, .inputVolumeZero, .transcriptCopied, .dictationBlockedBySecureField,
              .message: .dismiss
+        case .update: .dismiss
         }
     }
 
@@ -1113,6 +1124,9 @@ public extension AppPhase {
              .transcriptionFailed, .dictationFailed, .noSpeechDetected, .retryFoundNoWords, .noAudioSignal,
              .inputVolumeZero, .inputDisconnected, .dictationBlockedBySecureField: .warning
         case .idle, .recording, .transcribing, .canceledTranscript, .noInternetConnection, .message: .neutral
+        case .update(.available), .update(.ready): .success
+        case .update(.checkFailed), .update(.downloadFailed): .warning
+        case .update: .neutral
         }
     }
 

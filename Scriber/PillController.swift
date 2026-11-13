@@ -51,6 +51,14 @@ struct DismissalCountdown: Equatable {
 /// to it, which drops the pill to roughly 5fps.
 private let pillResizeDuration: TimeInterval = 0.15
 
+/// What an update pill's buttons ask for.
+enum UpdatePillAction: Equatable {
+    case whatsNew(version: String)
+    case download
+    case relaunch
+    case tryAgain
+}
+
 @MainActor
 final class PillModel: ObservableObject {
     @Published var phase: AppPhase = .idle
@@ -77,6 +85,7 @@ final class PillModel: ObservableObject {
     var onCancelRecording: (() -> Void)?
     var onConfirmRecording: (() -> Void)?
     var onDismiss: (() -> Void)?
+    var onUpdateAction: ((UpdatePillAction) -> Void)?
 
     /// `stoppedAtLimit` where the phase draws it: the four layouts an ending
     /// reached from a limit-stopped dictation can take. Every other phase shows
@@ -224,7 +233,10 @@ final class PillController {
     private static let log = Logger(subsystem: "com.gafiegarcia.scriber", category: "dictation")
     private let glassMargin: CGFloat = 8
 
-    private(set) var isPresented = false
+    private(set) var isPresented = false {
+        didSet { if isPresented != oldValue { onPresentationChanged?(isPresented) } }
+    }
+    var onPresentationChanged: ((Bool) -> Void)?
 
     init() {
         let initialPillSize = NSSize(width: 280, height: 52)
@@ -477,6 +489,8 @@ final class PillController {
         // from afterwards. A notice that has grown to be read needs time to be.
         case .dictationFailed:
             8
+        case .update(.upToDate):
+            8
         default:
             nil
         }
@@ -569,6 +583,8 @@ final class PillController {
             NSSize(width: 371, height: 52)
         case .message(let text):
             NSSize(width: messageWidth(for: text), height: 52)
+        case .update(let step):
+            NSSize(width: Self.updateWidth(for: step), height: 52)
         default:
             NSSize(width: Self.oneLinerWidth, height: 52)
         }
@@ -591,6 +607,24 @@ final class PillController {
             NSSize(width: 364, height: 60)
         default:
             nil
+        }
+    }
+
+    /// One width per step, whatever version it names, so a version string never
+    /// moves the pill.
+    ///
+    /// Measured by `PillFitAudit` with "v10.10.10", which no Scriber version is
+    /// near: Checking 259, Downloading 267, up to date 263, Ready 326, the failed
+    /// check 338, the failed download 378, Available 415. The three one-liners
+    /// share the widest of them, so a check landing on "up to date" and a
+    /// download following a check do not change the pill's width.
+    private static func updateWidth(for step: UpdateFlowStep) -> CGFloat {
+        switch step {
+        case .checking, .downloading, .upToDate: 274
+        case .ready: 332
+        case .checkFailed: 344
+        case .downloadFailed: 384
+        case .available: 420
         }
     }
 
@@ -1311,8 +1345,48 @@ private struct PillView: View {
             Image(systemName: "mic.slash.fill").foregroundStyle(toneAccent)
         case .permissionsRequired, .credentialsUnusable, .transcriptionFailed:
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(toneAccent)
+        case .update(let step):
+            updateSymbol(step)
         default:
             Image(systemName: "waveform")
+        }
+    }
+
+    @ViewBuilder private func updateSymbol(_ step: UpdateFlowStep) -> some View {
+        switch step {
+        case .checking, .downloading:
+            ActivitySpinner().font(.system(size: 15))
+        case .available:
+            Image(systemName: "arrow.down.circle.fill").foregroundStyle(toneAccent)
+        case .ready, .upToDate:
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(toneAccent)
+        case .checkFailed, .downloadFailed:
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(toneAccent)
+        }
+    }
+
+    /// Every update step offers a way to hide it, because the user started it
+    /// and may want it off their work. One that is still working shows that
+    /// only under the pointer, the way a held recording's Cancel does. It is laid
+    /// out either way, so the title never moves when it arrives.
+    @ViewBuilder private func updateActions(_ step: UpdateFlowStep) -> some View {
+        switch step {
+        case .checking, .downloading:
+            dismissButton
+                .opacity(model.isHovering ? 1 : 0)
+                .allowsHitTesting(model.isHovering)
+        case .upToDate:
+            dismissControls
+        case .checkFailed, .downloadFailed:
+            Button("Try Again") { model.onUpdateAction?(.tryAgain) }.controlSize(.small)
+            dismissButton
+        case .available(let version):
+            Button("What's New") { model.onUpdateAction?(.whatsNew(version: version)) }.controlSize(.small)
+            Button("Download") { model.onUpdateAction?(.download) }.controlSize(.small)
+            dismissButton
+        case .ready:
+            Button("Relaunch Now") { model.onUpdateAction?(.relaunch) }.controlSize(.small)
+            dismissButton
         }
     }
 
@@ -1371,6 +1445,19 @@ private struct PillView: View {
         case .noAudioSignal: "No sound from the microphone"
         case .inputVolumeZero: InputVolumeCopy.zeroTitle
         case .message(let value): value
+        case .update(let step): Self.updateTitle(step)
+        }
+    }
+
+    private static func updateTitle(_ step: UpdateFlowStep) -> String {
+        switch step {
+        case .checking: "Checking for updates…"
+        case .upToDate: "Scriber is up to date"
+        case .checkFailed: "Could not reach GitHub"
+        case .available(let version): "\(AppCoordinator.displayVersion(version)) is available"
+        case .downloading(let version): "Downloading \(AppCoordinator.displayVersion(version))…"
+        case .downloadFailed(let version): "Could not download \(AppCoordinator.displayVersion(version))"
+        case .ready(let version): "\(AppCoordinator.displayVersion(version)) is ready"
         }
     }
 
@@ -1443,6 +1530,8 @@ private struct PillView: View {
             Button("Check Input") { model.onOpenInputSettings?() }
                 .controlSize(.small)
             dismissControls
+        case .update(let step):
+            updateActions(step)
         default:
             countdown
         }

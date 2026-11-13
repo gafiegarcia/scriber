@@ -94,6 +94,13 @@ enum PillFitAudit {
         .message("Canceled"),
         .message("This dictation is no longer retryable"),
         .message("Microphone “MacBook Air Microphone” is unavailable"),
+        .update(.checking),
+        .update(.upToDate),
+        .update(.checkFailed),
+        .update(.available(version: "10.10.10")),
+        .update(.downloading(version: "10.10.10")),
+        .update(.downloadFailed(version: "10.10.10")),
+        .update(.ready(version: "10.10.10")),
     ]
 
     /// Names every `AppPhase` so that a new one fails to compile here. `.idle`
@@ -103,7 +110,7 @@ enum PillFitAudit {
         case .idle, .recording, .transcribing, .canceledTranscript, .noInternetConnection, .inputDisconnected,
              .dictationCopied, .permissionsRequired, .credentialsUnusable, .transcriptionFailed,
              .dictationFailed, .noSpeechDetected, .retryFoundNoWords, .inputVolumeZero, .noAudioSignal,
-             .transcriptCopied, .dictationBlockedBySecureField, .message:
+             .transcriptCopied, .dictationBlockedBySecureField, .message, .update:
             break
         }
     }

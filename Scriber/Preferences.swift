@@ -42,6 +42,7 @@ final class Preferences: ObservableObject {
         static let lastUpdateCheck = "lastUpdateCheck"
         static let stagedUpdate = "stagedUpdate"
         static let recentUpdate = "recentUpdate"
+        static let acknowledgedRecentUpdate = "acknowledgedRecentUpdate"
         static let updateRelaunch = "updateRelaunch"
         static let lastLaunchedBuild = "lastLaunchedBuild"
         /// The offer the GitHub check stored. Removed at launch; never read.
@@ -116,6 +117,10 @@ final class Preferences: ObservableObject {
     @Published var lastUpdateCheck: Date? { didSet { defaults.set(lastUpdateCheck, forKey: Keys.lastUpdateCheck) } }
     @Published var stagedUpdate: StagedUpdate? { didSet { save(stagedUpdate, key: Keys.stagedUpdate) } }
     @Published var recentUpdate: RecentUpdate? { didSet { save(recentUpdate, key: Keys.recentUpdate) } }
+    /// The version whose **Updated to vX** menu row was clicked, which retires it.
+    @Published var acknowledgedRecentUpdate: String? {
+        didSet { defaults.set(acknowledgedRecentUpdate, forKey: Keys.acknowledgedRecentUpdate) }
+    }
     /// Which windows were open as an update relaunched Scriber, written by the
     /// version being replaced and read once by the one replacing it.
     var updateRelaunch: UpdateRelaunch? {
@@ -179,6 +184,7 @@ final class Preferences: ObservableObject {
         lastUpdateCheck = defaults.object(forKey: Keys.lastUpdateCheck) as? Date
         stagedUpdate = Self.decode(StagedUpdate.self, key: Keys.stagedUpdate, defaults: defaults)
         recentUpdate = Self.decode(RecentUpdate.self, key: Keys.recentUpdate, defaults: defaults)
+        acknowledgedRecentUpdate = defaults.string(forKey: Keys.acknowledgedRecentUpdate)
         // Legacy: an offer stored by the GitHub check that Sparkle replaced. Only
         // a build from before Sparkle can still write one, so this goes once
         // every install has launched a Sparkle build.

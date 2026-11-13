@@ -127,6 +127,78 @@ public enum AutomaticUpdatePreference {
     }
 }
 
+/// A check or update the user started from a menu, as the pill shows it. Settings'
+/// own buttons and every background check report in the status line instead.
+public enum UpdateFlowStep: Equatable, Sendable {
+    case checking
+    case upToDate
+    case checkFailed
+    case available(version: String)
+    case downloading(version: String)
+    case downloadFailed(version: String)
+    case ready(version: String)
+
+    /// Checking and Downloading. A dictation cannot start during either, and a
+    /// press brings the pill back if it was dismissed, so the shortcut never
+    /// looks dead. Every other step only waits on the user, and a press
+    /// replaces it with the dictation.
+    public var isWorking: Bool {
+        switch self {
+        case .checking, .downloading: true
+        default: false
+        }
+    }
+
+    public var version: String? {
+        switch self {
+        case .checking, .upToDate, .checkFailed: nil
+        case .available(let version), .downloading(let version), .downloadFailed(let version),
+             .ready(let version): version
+        }
+    }
+}
+
+/// The update rows under the status menu's header. At most one set shows.
+public enum MenuUpdateRows: Equatable, Sendable {
+    case none
+    /// **Updated to vX**, until it is clicked or Settings stops saying so.
+    case updated(version: String)
+    /// **Update to vX** and **What's New in vX**.
+    case available(version: String)
+    /// A download the user can see is running, because they asked for it or
+    /// because the switch is off and so nothing else would download.
+    case downloading(version: String)
+    /// **vX is ready** and **Relaunch Now**.
+    case ready(version: String)
+
+    /// - Parameter acknowledgedVersion: the update whose **Updated to vX** row
+    ///   was clicked, which takes it away for good.
+    /// - Parameter flowIsDownloading: whether a download the user started from
+    ///   a menu is running. A background download with the switch on stays
+    ///   silent, as everything that switch does.
+    public static func resolve(
+        offer: UpdateOffer,
+        automaticallyUpdate: Bool,
+        flowIsDownloading: Bool,
+        recentUpdate: RecentUpdate?,
+        acknowledgedVersion: String?,
+        now: Date,
+        calendar: Calendar = .current
+    ) -> Self {
+        switch offer {
+        case .ready(let version): return .ready(version: version)
+        case .available(let version): return .available(version: version)
+        case .downloading(let version) where flowIsDownloading || !automaticallyUpdate:
+            return .downloading(version: version)
+        case .downloading, .none: break
+        }
+        guard let recentUpdate,
+              recentUpdate.version != acknowledgedVersion,
+              recentUpdate.dayPhrase(now: now, calendar: calendar) != nil else { return .none }
+        return .updated(version: recentUpdate.version)
+    }
+}
+
 /// The line under Settings' version row.
 public enum UpdateStatusLine: Equatable, Sendable {
     case ready(version: String)

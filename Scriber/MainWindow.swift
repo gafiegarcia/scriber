@@ -333,6 +333,23 @@ struct MenuBarContent: View {
     @Environment(\.openWindow) private var openWindow
     @EnvironmentObject private var runtime: AppRuntime
 
+    /// The newest transcripts and nothing older, so a store of thousands is
+    /// never read whole to fill five rows.
+    @Query(MenuBarContent.recentDictationsFetch) private var recentDictations: [DictationRecord]
+
+    private static var recentDictationsFetch: FetchDescriptor<DictationRecord> {
+        var descriptor = FetchDescriptor<DictationRecord>(
+            predicate: #Predicate { $0.transcriptionStateRaw == "succeeded" && $0.text != nil },
+            sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
+        )
+        descriptor.fetchLimit = 5
+        return descriptor
+    }
+
+    /// How much of a transcript a Recent Dictations row shows. This is what sets
+    /// the submenu's width, since a menu is as wide as its longest title.
+    private static let recentDictationLength = 60
+
     var body: some View {
         Group {
             // The only surface left when setup is closed part-way: the main
@@ -340,72 +357,24 @@ struct MenuBarContent: View {
             // warning control does not exist to carry this — and Open Scriber
             // would put on screen the window that suppression exists to keep away.
             if !runtime.preferences.onboardingDismissed {
-                Button { openOnboarding() } label: {
-                    Label("Finish Setup…", systemImage: "exclamationmark.triangle.fill")
-                }
+                Button("Finish Setup…") { openOnboarding() }
+                Divider()
+            } else {
+                header
+                updateRows
+                warnings
+                Divider()
+                dictationRows
+                credits
+                Divider()
+                Button("Check for Updates…") { runtime.checkForUpdatesFromMenu() }
+                    .disabled(!canStartUpdateFlow)
+                Button("Settings…") { openMain(destination: .settings) }
+                    .keyboardShortcut(",", modifiers: .command)
+                Divider()
             }
-            if runtime.preferences.onboardingDismissed {
-                Button("Open Scriber") { openMain(destination: .dictation) }
-                Button("Settings") { openMain(destination: .settings) }
-                // One divider for the whole group, not one per item. A separator
-                // says a group of commands has ended; drawn above each warning it
-                // says the two are different kinds of thing, when they are the
-                // same kind and the user has two of them.
-                let permissionsNeedAttention = !runtime.coordinator.permissionReadiness.isReady
-                let credentials = runtime.coordinator.credentialReadiness
-                if permissionsNeedAttention || !credentials.isReady {
-                    Divider()
-                    if permissionsNeedAttention {
-                        Button { openMain(destination: .permissions) } label: {
-                            Label("Permissions Required…", systemImage: "exclamationmark.triangle.fill")
-                        }
-                    }
-                    if !credentials.isReady {
-                        Button {
-                            openMain(destination: credentials.resolvesInUsageSettings ? .usage : .apiKey)
-                        } label: {
-                            Label("\(credentials.title)…", systemImage: "exclamationmark.triangle.fill")
-                        }
-                        // Under the warning it qualifies, in the shortcut hints'
-                        // disabled style: it answers "when can I dictate again"
-                        // rather than offering anything to press. Absent when
-                        // ElevenLabs gave no reset date, which is every key
-                        // without User → Read.
-                        if credentials == .creditsExhausted,
-                           let resets = CreditsReset.phrase(runtime.coordinator.creditsResetAt) {
-                            shortcutHint("Resets \(resets)")
-                        }
-                    }
-                }
-                // Its own group: an offer is not a warning. Nothing is wrong
-                // with an install that has an update waiting.
-                // Only what waits on the user: an update downloaded by itself,
-                // with Automatically update on, says so in Settings alone.
-                switch runtime.softwareUpdater.offer {
-                case .available(let version):
-                    Divider()
-                    // No ellipsis: it downloads, installs and relaunches with
-                    // nothing further to answer.
-                    Button { runtime.softwareUpdater.install() } label: {
-                        Label("Update to \(AppCoordinator.displayVersion(version))", systemImage: "arrow.down.circle")
-                    }
-                    .disabled(runtime.coordinator.hasDictationWorkInFlight)
-                case .downloading(let version) where !runtime.preferences.automaticallyUpdate:
-                    Divider()
-                    Label("Downloading \(AppCoordinator.displayVersion(version))…", systemImage: "arrow.down.circle")
-                        .foregroundStyle(.secondary)
-                default:
-                    EmptyView()
-                }
-            }
-            Divider()
-            // Both gestures, named where someone who never reads Settings will
-            // meet them. Each line says how that one ends, which is the half
-            // people do not discover on their own.
-            shortcutHint("Hold \(runtime.preferences.dictationShortcut.displayName) to dictate")
-            shortcutHint("Tap it to dictate until you tap again")
-            Divider()
             Button("Quit Scriber") { NSApp.terminate(nil) }
+                .keyboardShortcut("q", modifiers: .command)
         }
         .onAppear {
             runtime.coordinator.startServices()
@@ -413,8 +382,124 @@ struct MenuBarContent: View {
         }
     }
 
-    private func shortcutHint(_ title: String) -> some View {
-        Text(title).foregroundStyle(.secondary)
+    /// The row Open Scriber became: the app's name as a heading, its version
+    /// beneath, and the badge saying what a click does.
+    private var header: some View {
+        Button { openMain(destination: .dictation) } label: {
+            Text("Scriber").font(.title3).fontWeight(.semibold)
+            Text("\(AppCoordinator.displayVersion(AppCoordinator.runningVersion)) (\(AppCoordinator.runningBuild))")
+        }
+        .badge(Text("Open"))
+    }
+
+    /// In the header's group, without a divider of their own: they are about the
+    /// version the header names.
+    @ViewBuilder private var updateRows: some View {
+        let updater = runtime.softwareUpdater
+        switch MenuUpdateRows.resolve(
+            offer: updater.offer,
+            automaticallyUpdate: runtime.preferences.automaticallyUpdate,
+            flowIsDownloading: { if case .downloading = updater.flow { true } else { false } }(),
+            recentUpdate: runtime.preferences.recentUpdate,
+            acknowledgedVersion: runtime.preferences.acknowledgedRecentUpdate,
+            now: Date()
+        ) {
+        case .none:
+            EmptyView()
+        case .updated(let version):
+            Button {
+                runtime.preferences.acknowledgedRecentUpdate = version
+                NSWorkspace.shared.open(UpdateLinks.releasePage(version: version))
+            } label: {
+                Text("Updated to \(AppCoordinator.displayVersion(version))")
+            }
+            .badge(Text("See What's New"))
+        case .available(let version):
+            Button("Update to \(AppCoordinator.displayVersion(version))") { updater.beginDownloadFlow() }
+                .disabled(!canStartUpdateFlow)
+            Button("What's New in \(AppCoordinator.displayVersion(version))") {
+                NSWorkspace.shared.open(UpdateLinks.releasePage(version: version))
+            }
+        case .downloading(let version):
+            Text("Downloading \(AppCoordinator.displayVersion(version))…")
+        case .ready(let version):
+            Button { updater.install() } label: {
+                Text("\(AppCoordinator.displayVersion(version)) is ready")
+            }
+            .badge(Text("Relaunch Now"))
+            .disabled(runtime.coordinator.blocksUpdate)
+        }
+    }
+
+    /// One divider for the whole group, not one per item. A separator says a
+    /// group of commands has ended; drawn above each warning it says the two are
+    /// different kinds of thing, when they are the same kind and the user has two
+    /// of them.
+    @ViewBuilder private var warnings: some View {
+        let permissionsNeedAttention = !runtime.coordinator.permissionReadiness.isReady
+        let credentials = runtime.coordinator.credentialReadiness
+        if permissionsNeedAttention || !credentials.isReady {
+            Divider()
+            if permissionsNeedAttention {
+                Button("Permissions Required…") { openMain(destination: .permissions) }
+            }
+            if !credentials.isReady {
+                Button("\(credentials.title)…") {
+                    openMain(destination: credentials.resolvesInUsageSettings ? .usage : .apiKey)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var dictationRows: some View {
+        let coordinator = runtime.coordinator
+        if case .recording = coordinator.phase {
+            Button("Stop Dictation") { coordinator.startHandsFreeFromMenu() }
+        } else if coordinator.hasDictationWorkInFlight {
+            Button("Transcribing…") {}
+                .disabled(true)
+        } else {
+            Button("Start Dictation") { coordinator.startHandsFreeFromMenu() }
+                .badge(Text(runtime.preferences.dictationShortcut.displayName))
+                .disabled(coordinator.updateStep?.isWorking == true)
+        }
+        Menu("Recent Dictations") {
+            ForEach(recentDictations) { record in
+                Button { coordinator.copyToClipboard(record) } label: {
+                    Label(Self.recentDictationTitle(record.text ?? ""), systemImage: "doc.on.doc")
+                }
+                .labelStyle(.titleAndIcon)
+            }
+        }
+        .disabled(recentDictations.isEmpty)
+    }
+
+    /// Hidden for a key that cannot read its usage: a row that can only say
+    /// "unknown" is not worth a line in a menu.
+    @ViewBuilder private var credits: some View {
+        if let percentage = runtime.preferences.subscriptionUsage?.remainingPercentage {
+            Divider()
+            Button("ElevenLabs credits: \(percentage)% left") { openMain(destination: .usage) }
+        }
+    }
+
+    /// Check for Updates… and Update to vX, which start the update pill. Not while
+    /// a dictation owns the pill, not while a check or download already runs, and
+    /// not while Sparkle is busy in the background.
+    private var canStartUpdateFlow: Bool {
+        !runtime.coordinator.blocksUpdate
+            && runtime.softwareUpdater.flow?.isWorking != true
+            && runtime.softwareUpdater.canCheck
+    }
+
+    /// One line of a transcript, cut at a word where one is near.
+    static func recentDictationTitle(_ text: String) -> String {
+        let line = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+        guard line.count > recentDictationLength else { return line }
+        let cut = line.prefix(recentDictationLength)
+        let atWord = cut.lastIndex(of: " ").map { cut[..<$0] } ?? cut
+        return atWord.trimmingCharacters(in: .whitespaces) + "…"
     }
 
     private func openOnboarding() {

@@ -147,3 +147,100 @@ struct UpdateStatusLineTests {
             == "https://github.com/gafiegarcia/scriber/releases/tag/v0.10.1")
     }
 }
+
+@Suite("Menu update rows")
+struct MenuUpdateRowsTests {
+    private let calendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        return calendar
+    }()
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func resolve(
+        offer: UpdateOffer = .none,
+        automaticallyUpdate: Bool = true,
+        flowIsDownloading: Bool = false,
+        updatedAt: Date? = nil,
+        acknowledged: String? = nil
+    ) -> MenuUpdateRows {
+        MenuUpdateRows.resolve(
+            offer: offer,
+            automaticallyUpdate: automaticallyUpdate,
+            flowIsDownloading: flowIsDownloading,
+            recentUpdate: updatedAt.map { RecentUpdate(version: "0.10.2", date: $0) },
+            acknowledgedVersion: acknowledged,
+            now: now,
+            calendar: calendar
+        )
+    }
+
+    @Test("An update downloaded and waiting outranks the row about the last one")
+    func readyOutranksUpdated() {
+        #expect(resolve(offer: .ready(version: "0.10.3"), updatedAt: now) == .ready(version: "0.10.3"))
+    }
+
+    @Test("An update found and not downloaded is offered")
+    func available() {
+        #expect(resolve(offer: .available(version: "0.10.3"), automaticallyUpdate: false) == .available(version: "0.10.3"))
+    }
+
+    @Test("A background download with the switch on says nothing")
+    func silentBackgroundDownload() {
+        #expect(resolve(offer: .downloading(version: "0.10.3")) == .none)
+    }
+
+    @Test("A download the user can see running is shown: one they started, or any with the switch off")
+    func visibleDownload() {
+        #expect(resolve(offer: .downloading(version: "0.10.3"), flowIsDownloading: true) == .downloading(version: "0.10.3"))
+        #expect(resolve(offer: .downloading(version: "0.10.3"), automaticallyUpdate: false) == .downloading(version: "0.10.3"))
+    }
+
+    @Test("Updated to vX shows on the day of the update and the day after")
+    func updatedWindow() {
+        #expect(resolve(updatedAt: now) == .updated(version: "0.10.2"))
+        #expect(resolve(updatedAt: now.addingTimeInterval(-86_400)) == .updated(version: "0.10.2"))
+        #expect(resolve(updatedAt: now.addingTimeInterval(-2 * 86_400)) == .none)
+    }
+
+    @Test("Updated to vX goes once clicked, and only for the version that was clicked")
+    func acknowledged() {
+        #expect(resolve(updatedAt: now, acknowledged: "0.10.2") == .none)
+        #expect(resolve(updatedAt: now, acknowledged: "0.10.1") == .updated(version: "0.10.2"))
+    }
+}
+
+@Suite("Update flow")
+struct UpdateFlowStepTests {
+    @Test("Only checking and downloading hold the shortcut off")
+    func working() {
+        #expect(UpdateFlowStep.checking.isWorking)
+        #expect(UpdateFlowStep.downloading(version: "0.10.3").isWorking)
+        let resting: [UpdateFlowStep] = [
+            .upToDate, .checkFailed, .available(version: "0.10.3"),
+            .downloadFailed(version: "0.10.3"), .ready(version: "0.10.3"),
+        ]
+        #expect(resting.allSatisfy { !$0.isWorking })
+    }
+
+    @Test("Hiding an update pill leaves the flow alone, as hiding any notice does")
+    func dismissal() {
+        #expect(AppPhase.update(.downloading(version: "0.10.3")).pillDismissalAction(isPresented: true) == .dismiss)
+        #expect(AppPhase.update(.checking).pillDismissalAction(isPresented: false) == .passThrough)
+    }
+
+    @Test("A press is never swallowed by the phase alone: the coordinator decides from the step")
+    func acceptsPress() {
+        #expect(AppPhase.update(.ready(version: "0.10.3")).acceptsRecordingStart)
+        #expect(!AppPhase.update(.checking).isBusy)
+    }
+
+    @Test("News is green, a failure amber, and progress untinted")
+    func tone() {
+        #expect(AppPhase.update(.available(version: "0.10.3")).pillTone == .success)
+        #expect(AppPhase.update(.ready(version: "0.10.3")).pillTone == .success)
+        #expect(AppPhase.update(.checkFailed).pillTone == .warning)
+        #expect(AppPhase.update(.downloading(version: "0.10.3")).pillTone == .neutral)
+        #expect(AppPhase.update(.upToDate).pillTone == .neutral)
+    }
+}

@@ -535,12 +535,12 @@ private struct GeneralSettingsPane: View {
                         case .available:
                             Button("Install") { runtime.softwareUpdater.install() }
                                 .buttonStyle(.borderedProminent)
-                                .disabled(runtime.coordinator.hasDictationWorkInFlight)
+                                .disabled(runtime.coordinator.blocksUpdate)
                                 .accessibilityIdentifier("install-update")
                         case .ready:
-                            Button("Install Now") { runtime.softwareUpdater.install() }
+                            Button("Relaunch Now") { runtime.softwareUpdater.install() }
                                 .buttonStyle(.borderedProminent)
-                                .disabled(runtime.coordinator.hasDictationWorkInFlight)
+                                .disabled(runtime.coordinator.blocksUpdate)
                                 .accessibilityIdentifier("install-update")
                         default:
                             EmptyView()
