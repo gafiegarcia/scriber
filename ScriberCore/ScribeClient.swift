@@ -214,7 +214,7 @@ public struct ScribeClient: Sendable {
     ///
     /// 90 seconds for every ten minutes of audio, and never less than 90.
     /// Processing is not what this pays for: Scribe v2 has answered 20 minutes of
-    /// the recorder's 64 kbps audio in 18 seconds end to end, and 1 minute in 3.
+    /// 64 kbps mono AAC in 18 seconds end to end, and 1 minute in 3.
     /// The headroom is for a slow uplink and the retries, which resend the whole
     /// file each time.
     public static func transcriptionBudget(forAudioDuration duration: TimeInterval) -> TimeInterval {
