@@ -2141,6 +2141,23 @@ struct TranscriptionBudgetTests {
         #expect(ScribeClient.transcriptionBudget(forAudioDuration: limit) == 90 * limit / 600)
         #expect(ScribeClient.transcriptionIdleTimeout(forAudioDuration: limit) == 30 * limit / 600)
     }
+
+    @Test("A timeout is retried automatically only for a recording of a minute or less")
+    func timeoutRetryStopsForLongRecordings() {
+        #expect(!ScribeClient.timeoutEndsAttempts(forAudioDuration: 5))
+        #expect(!ScribeClient.timeoutEndsAttempts(forAudioDuration: 60))
+        #expect(ScribeClient.timeoutEndsAttempts(forAudioDuration: 61))
+        #expect(ScribeClient.timeoutEndsAttempts(forAudioDuration: RecordingLimit.maximumDuration))
+    }
+
+    @Test("A warmed connection is used only while it is fresh")
+    func warmConnectionExpires() {
+        let opened = Date(timeIntervalSinceReferenceDate: 1_000)
+        #expect(ScribeClient.usesWarmConnection(openedAt: opened, now: opened.addingTimeInterval(5)))
+        #expect(ScribeClient.usesWarmConnection(openedAt: opened, now: opened.addingTimeInterval(89)))
+        #expect(!ScribeClient.usesWarmConnection(openedAt: opened, now: opened.addingTimeInterval(90)))
+        #expect(!ScribeClient.usesWarmConnection(openedAt: opened, now: opened.addingTimeInterval(1_200)))
+    }
 }
 
 @Suite("Recording timer")

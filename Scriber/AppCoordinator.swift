@@ -1655,6 +1655,11 @@ final class AppCoordinator: ObservableObject {
             )
             lastShortcutPressAt = nil
         }
+        // Do not: await this, or move it ahead of the pill. It is a network
+        // round trip, and nothing the press waits through may be one.
+        if reachability.hasNetworkRoute {
+            Task { [scribe] in await scribe.prepareConnection() }
+        }
         // Told at the press, not at the open. The tap machine reports another key
         // being typed only while it is in held mode, so a mode arriving with the
         // microphone left the whole start window deaf to `fn`+delete — the key

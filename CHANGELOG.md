@@ -29,6 +29,7 @@ The first update Scriber installs by itself. Dictations now go to ElevenLabs' Sc
 
 ### Fixed
 
+- **Long dictations no longer time out while uploading.** A dictation of a few minutes could take half a minute or more to upload, then fail with **Connection timed out** even though ElevenLabs had transcribed it and charged for it. Recordings now upload over a connection that does not slow down this way, opened while you are still talking. If a dictation longer than a minute does time out, Scriber no longer sends it again by itself, since each repeat is charged in full; retry it from **Dictation history** when you choose.
 - **Updating no longer opens Scriber's window.** When Scriber installed an update at the lock screen and restarted itself, it came back with its main window open, waiting for you when you unlocked. It now comes back quietly, the way it does when your Mac starts up: menu bar and shortcut only. Settings → General still says **Updated to vX today** if you want to know.
 
 ## 0.10.0 (build 402) — 2026-11-11

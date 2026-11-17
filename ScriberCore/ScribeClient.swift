@@ -235,20 +235,92 @@ public struct ScribeClient: Sendable {
     /// captive portal, a hotel, a router with no route beyond it — left a
     /// dictation transcribing with no end in sight and its request alive behind.
     ///
-    /// One session for every request, so a dictation can reuse the connection
-    /// the last one opened. Its resource timeout is only a backstop sized to the
-    /// longest recording: a transcription's own budget is enforced by
-    /// `withDeadline`, and each request carries its own idle timeout, which
-    /// overrides the session's in either direction.
-    private static let session: URLSession = {
-        let configuration = URLSessionConfiguration.default
+    /// The session for the small requests: the key check and the credit
+    /// reading. A recording is uploaded on a session of its own, which
+    /// `takeTranscriptionSession` hands out. The resource timeout is only a
+    /// backstop sized to the longest recording: a transcription's own budget is
+    /// enforced by `withDeadline`, and each request carries its own idle
+    /// timeout, which overrides the session's in either direction.
+    private static let session = URLSession(configuration: boundedConfiguration(.default))
+
+    private static func boundedConfiguration(_ configuration: URLSessionConfiguration) -> URLSessionConfiguration {
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = transcriptionBudget(
             forAudioDuration: RecordingLimit.maximumDuration
         )
         configuration.waitsForConnectivity = false
-        return URLSession(configuration: configuration)
-    }()
+        return configuration
+    }
+
+    // Platform: a URLSession moves to HTTP/3 once a response has told it the
+    // server offers it, and has no setting that forbids that. An ephemeral
+    // session starts without that knowledge, so its first connection is
+    // HTTP/2, and it keeps using that connection for as long as it stays open.
+    // The app's other sessions having learned HTTP/3 does not carry over.
+    //
+    // Measured: over HTTP/3 a 6.7 MB recording took 9 to 126 s to upload to
+    // ElevenLabs and to another Google-fronted host, on two unrelated
+    // carriers, against 2 s over HTTP/2 and 1 to 5 s over HTTP/3 to hosts
+    // outside Google. The connection's own statistics put it on ECN marks:
+    // 0 to 7 of them on the 2 s uploads, 160 to 2,400 on the slow ones, with
+    // no loss. A warmed connection was still HTTP/2 after 100 s idle.
+    //
+    // Do not: move the upload back onto the shared session to save the
+    // handshake. That is what sent recordings over HTTP/3.
+    private static func makeTranscriptionSession() -> URLSession {
+        URLSession(configuration: boundedConfiguration(.ephemeral))
+    }
+
+    /// How long after `prepareConnection` its connection is still used. Past
+    /// this the upload opens its own, because a warmed session that had to
+    /// reconnect would do so over HTTP/3.
+    static let warmConnectionLifetime: TimeInterval = 90
+
+    static func usesWarmConnection(openedAt: Date, now: Date) -> Bool {
+        now.timeIntervalSince(openedAt) < warmConnectionLifetime
+    }
+
+    private static let warmSession = OSAllocatedUnfairLock<(session: URLSession, openedAt: Date)?>(
+        initialState: nil
+    )
+
+    /// Opens the HTTP/2 connection the coming upload will use, so the handshake
+    /// is over before the user stops talking. Sends no key and spends nothing:
+    /// the request is refused, and the connection it opened is the point.
+    public func prepareConnection() async {
+        let session = Self.makeTranscriptionSession()
+        let superseded = Self.warmSession.withLock { warm in
+            let previous = warm?.session
+            warm = (session, .now)
+            return previous
+        }
+        superseded?.invalidateAndCancel()
+        var request = URLRequest(url: endpoint, timeoutInterval: 10)
+        request.httpMethod = "HEAD"
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        _ = try? await session.data(for: request)
+    }
+
+    /// The session for one upload: the warmed one while it is fresh, otherwise
+    /// a new one. Either way the caller owns it and invalidates it.
+    private static func takeTranscriptionSession() -> (session: URLSession, warm: Bool) {
+        let warm = warmSession.withLock { warm in
+            defer { warm = nil }
+            return warm
+        }
+        if let warm, usesWarmConnection(openedAt: warm.openedAt, now: .now) { return (warm.session, true) }
+        warm?.session.invalidateAndCancel()
+        return (makeTranscriptionSession(), false)
+    }
+
+    /// A recording longer than this is not sent again by itself after a
+    /// timeout. ElevenLabs bills a request it finished whether or not the
+    /// answer was waited for, so each repeat of a long one is a full charge.
+    static let automaticRetryLimit: TimeInterval = 60
+
+    static func timeoutEndsAttempts(forAudioDuration duration: TimeInterval) -> Bool {
+        duration > automaticRetryLimit
+    }
 
     /// Runs `operation`, and cancels it with `ScribeError.timedOut` if it is still
     /// running at `deadline`. A canceled dictation's request is left to finish,
@@ -442,6 +514,9 @@ public struct ScribeClient: Sendable {
                     "transcribe failed run=\(run, privacy: .public) n=\(attempt, privacy: .public) elapsedMs=\(started.elapsedMilliseconds, privacy: .public) retryable=\(retryable, privacy: .public) kind=\(Self.kind(of: error), privacy: .public)"
                 )
                 guard retryable, attempt < 3, await permitsRetry() else { throw error }
+                if case ScribeError.timedOut = error, Self.timeoutEndsAttempts(forAudioDuration: input.audioDuration) {
+                    throw error
+                }
                 let delay = delays[attempt - 1]
                 // No point waiting out a backoff the budget cannot afford.
                 guard Date.now.addingTimeInterval(delay) < deadline else { throw ScribeError.timedOut }
@@ -532,8 +607,10 @@ public struct ScribeClient: Sendable {
 
         let data: Data
         let response: URLResponse
-        let timing = TranscriptionTimingLog(run: run, attempt: attempt, audioDuration: input.audioDuration)
-        do { (data, response) = try await Self.session.data(for: request, delegate: timing) }
+        let (session, warm) = Self.takeTranscriptionSession()
+        defer { session.finishTasksAndInvalidate() }
+        let timing = TranscriptionTimingLog(run: run, attempt: attempt, audioDuration: input.audioDuration, warm: warm)
+        do { (data, response) = try await session.data(for: request, delegate: timing) }
         catch { throw Self.networkError(error) }
         guard let http = response as? HTTPURLResponse else { throw ScribeError.serviceUnavailable }
         guard (200..<300).contains(http.statusCode) else {
@@ -636,11 +713,13 @@ private final class TranscriptionTimingLog: NSObject, URLSessionTaskDelegate, Se
     let run: Int
     let attempt: Int
     let audioDuration: TimeInterval
+    let warm: Bool
 
-    init(run: Int, attempt: Int, audioDuration: TimeInterval) {
+    init(run: Int, attempt: Int, audioDuration: TimeInterval, warm: Bool) {
         self.run = run
         self.attempt = attempt
         self.audioDuration = audioDuration
+        self.warm = warm
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
@@ -650,7 +729,7 @@ private final class TranscriptionTimingLog: NSObject, URLSessionTaskDelegate, Se
             return Int(end.timeIntervalSince(start) * 1000)
         }
         ScribeClient.log.notice(
-            "transcribe timing run=\(self.run, privacy: .public) n=\(self.attempt, privacy: .public) audioMs=\(Int(self.audioDuration * 1000), privacy: .public) bytes=\(transaction.countOfRequestBodyBytesSent, privacy: .public) reused=\(transaction.isReusedConnection, privacy: .public) connectMs=\(ms(transaction.connectStartDate, transaction.connectEndDate), privacy: .public) uploadMs=\(ms(transaction.requestStartDate, transaction.requestEndDate), privacy: .public) waitMs=\(ms(transaction.requestEndDate, transaction.responseStartDate), privacy: .public) protocol=\(transaction.networkProtocolName ?? "none", privacy: .public)"
+            "transcribe timing run=\(self.run, privacy: .public) n=\(self.attempt, privacy: .public) audioMs=\(Int(self.audioDuration * 1000), privacy: .public) bytes=\(transaction.countOfRequestBodyBytesSent, privacy: .public) reused=\(transaction.isReusedConnection, privacy: .public) warm=\(self.warm, privacy: .public) connectMs=\(ms(transaction.connectStartDate, transaction.connectEndDate), privacy: .public) uploadMs=\(ms(transaction.requestStartDate, transaction.requestEndDate), privacy: .public) waitMs=\(ms(transaction.requestEndDate, transaction.responseStartDate), privacy: .public) protocol=\(transaction.networkProtocolName ?? "none", privacy: .public)"
         )
     }
 }
