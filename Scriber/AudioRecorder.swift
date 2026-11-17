@@ -313,6 +313,12 @@ private final class CaptureBackend: NSObject, @unchecked Sendable {
                     self.tearDownSession()
 
                     let output = AVCaptureAudioFileOutput()
+                    let capture = try self.makeSession(selection: selection, fileOutput: output)
+                    // Platform: an `AVCaptureAudioFileOutput` that is not yet in a
+                    // session discards `audioSettings` the moment they are set, and
+                    // reads back empty. The file is then written in the device's
+                    // own format: 48 kHz AAC at about 128 kbps from the built-in
+                    // microphone. Set here, after the output has joined, they hold.
                     output.audioSettings = [
                         AVFormatIDKey: kAudioFormatMPEG4AAC,
                         AVSampleRateKey: 44_100,
@@ -320,7 +326,6 @@ private final class CaptureBackend: NSObject, @unchecked Sendable {
                         AVEncoderBitRateKey: 64_000,
                         AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
                     ]
-                    let capture = try self.makeSession(selection: selection, fileOutput: output)
                     let url = directory.appendingPathComponent("\(id.uuidString).m4a")
 
                     self.recordingURL = url

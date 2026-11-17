@@ -13,6 +13,7 @@ This file records intentionally identified Scriber releases and prerelease snaps
 
 ### Changed
 
+- **Recordings are half the size.** Scriber was meant to record at 64 kbps but had been saving at about 128 kbps, so every dictation uploaded twice the data it needed to. It now records at 64 kbps.
 - **Install Now** in Settings → General is now **Relaunch Now**.
 
 - **An update leaves your windows as they were.** When Scriber updates and restarts, it now brings back exactly the windows you had open — the main window, Settings, both or neither — whether it updated by itself at the lock screen or because you chose **Update** or **Install**. They return behind whatever you are working in, and the app you were typing in keeps the keyboard. Before, choosing **Update** always brought the main window back, even if you had closed it. This takes effect from the update after this one, since it is the version being replaced that notes which windows were open.
