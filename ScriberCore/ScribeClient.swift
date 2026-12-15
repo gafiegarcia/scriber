@@ -422,19 +422,29 @@ public struct ScribeClient: Sendable {
 
     /// Keyterms as Whisper's prompt, which takes spellings as plain text rather
     /// than instructions: a comma-separated list, in the user's order, of as
-    /// many as fit `groqPromptLimit`. Measured in UTF-8 bytes, which is never
-    /// fewer than the characters Groq counts, whatever it counts them in.
-    /// `included` is how many made it in; the prompt is nil when none did.
+    /// many as fit `groqPromptLimit`, closed with a period. Measured in UTF-8
+    /// bytes, which is never fewer than the characters Groq counts, whatever it
+    /// counts them in. `included` is how many made it in; the prompt is nil when
+    /// none did.
+    ///
+    /// Whisper continues the prompt's style as if it were the text spoken just
+    /// before, so the prompt must read as finished, ordinary prose: a list with
+    /// no period made it drop every capital and mark of punctuation, and a
+    /// label such as "Glossary:" made it write in capitals.
     public static func groqPrompt(_ keyterms: [String]) -> (prompt: String?, included: Int) {
-        var prompt = ""
+        var list = ""
         var included = 0
         for term in keyterms {
-            let candidate = prompt.isEmpty ? term : prompt + ", " + term
-            guard candidate.utf8.count <= groqPromptLimit else { break }
-            prompt = candidate
+            let candidate = list.isEmpty ? term : list + ", " + term
+            guard closed(candidate).utf8.count <= groqPromptLimit else { break }
+            list = candidate
             included += 1
         }
-        return (prompt.isEmpty ? nil : prompt, included)
+        return (list.isEmpty ? nil : closed(list), included)
+    }
+
+    private static func closed(_ list: String) -> String {
+        list.hasSuffix(".") ? list : list + "."
     }
 
     /// Validates keyterms against what Scribe itself accepts, which is looser

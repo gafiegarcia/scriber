@@ -1127,7 +1127,10 @@ struct GroqProviderTests {
     @Test("Keyterms become a prompt Groq will accept, in the user's order")
     func keytermPrompt() {
         #expect(ScribeClient.groqPrompt([]).prompt == nil)
-        #expect(ScribeClient.groqPrompt(["Scriber", "Sobat HAPE"]) == ("Scriber, Sobat HAPE", 2))
+        // Closed with a period: without one, Whisper drops every capital and
+        // every mark of punctuation from the transcript.
+        #expect(ScribeClient.groqPrompt(["Scriber", "Sobat HAPE"]) == ("Scriber, Sobat HAPE.", 2))
+        #expect(ScribeClient.groqPrompt(["Acme Inc."]).prompt == "Acme Inc.")
 
         // 100 keyterms of 50 characters, the most Settings stores, run to about
         // 5,200 characters. Groq answers anything past 896 with a 400.
