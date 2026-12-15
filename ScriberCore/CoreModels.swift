@@ -382,11 +382,21 @@ public enum ScriberPermission: String, CaseIterable, Hashable, Sendable {
     case microphone
     case accessibility
 
+    /// The name System Settings gives the grant, so the word Scriber uses is the
+    /// word the user finds under Privacy & Security.
     public var displayName: String {
         switch self {
         case .microphone: "Microphone"
-        case .accessibility: "Accessibility"
+        case .accessibility: Self.accessibilityPaneName
         }
+    }
+
+    /// Platform: macOS 27 lists the Accessibility grant under **Device Control and
+    /// Data Access**; macOS 26 calls the same pane **Accessibility**. Read off the
+    /// System Settings privacy pane's own strings on 27.2. Check the pane's name
+    /// on each new macOS release and follow it here.
+    public static var accessibilityPaneName: String {
+        if #available(macOS 27, *) { "Device Control and Data Access" } else { "Accessibility" }
     }
 }
 
@@ -411,9 +421,11 @@ public struct PermissionReadiness: Equatable, Sendable {
         case [.microphone]:
             "Enable Microphone so Scriber can record dictation."
         case [.accessibility]:
-            "Enable Accessibility so Scriber can detect global shortcuts and insert text."
+            "Enable \(ScriberPermission.accessibilityPaneName) so Scriber can detect global shortcuts and insert text."
+        // Do not: join the two with "and". The pane's macOS 27 name already
+        // holds one, and two read as three permissions.
         case [.microphone, .accessibility]:
-            "Enable Microphone and Accessibility before using dictation shortcuts."
+            "Enable Microphone, then \(ScriberPermission.accessibilityPaneName), before using dictation shortcuts."
         default:
             "Review Scriber's permissions before using dictation."
         }
@@ -455,25 +467,33 @@ public enum CreditsReset {
     }
 }
 
-/// Why Scriber cannot currently reach ElevenLabs, if it cannot. Onboarding can
-/// complete and then stop being sufficient: a revoked key, a key replaced at
-/// ElevenLabs, an account out of credits.
+/// Why Scriber cannot currently reach the provider dictation uses, if it cannot.
+/// Onboarding can complete and then stop being sufficient: a revoked key, a key
+/// replaced at the provider, an ElevenLabs account out of credits. Only the
+/// provider dictation uses is asked about — a broken key for the other one stops
+/// nothing.
 public enum CredentialReadiness: Equatable, Sendable {
     case ready
-    case missingAPIKey
-    case invalidAPIKey
+    case missingAPIKey(TranscriptionProvider)
+    case invalidAPIKey(TranscriptionProvider)
+    /// ElevenLabs only; Groq keeps no balance.
     case creditsExhausted
 
-    public init(apiKeyConfigured: Bool, apiKeyValidity: APIKeyValidity, apiCreditsExhausted: Bool) {
+    public init(
+        provider: TranscriptionProvider,
+        apiKeyConfigured: Bool,
+        apiKeyValidity: APIKeyValidity,
+        apiCreditsExhausted: Bool
+    ) {
         if !apiKeyConfigured {
-            self = .missingAPIKey
+            self = .missingAPIKey(provider)
         } else if apiKeyValidity == .invalid {
-            self = .invalidAPIKey
-        } else if apiCreditsExhausted {
+            self = .invalidAPIKey(provider)
+        } else if apiCreditsExhausted, provider.reportsCredits {
             self = .creditsExhausted
         } else {
             // An unchecked key is not a known problem. Validation could not reach
-            // ElevenLabs, and the last definitive result must not be invented here.
+            // the provider, and the last definitive result must not be invented here.
             self = .ready
         }
     }
@@ -483,8 +503,8 @@ public enum CredentialReadiness: Equatable, Sendable {
     public var title: String {
         switch self {
         case .ready: "Ready"
-        case .missingAPIKey: "ElevenLabs API key is missing"
-        case .invalidAPIKey: "ElevenLabs API key is invalid"
+        case .missingAPIKey(let provider): "\(provider.displayName) API key is missing"
+        case .invalidAPIKey(let provider): "\(provider.displayName) API key is invalid"
         case .creditsExhausted: "No ElevenLabs credits left"
         }
     }
@@ -717,12 +737,14 @@ public enum AppPhase: Equatable, Sendable {
     /// the block with its current reason so a stale message cannot survive a
     /// change from, say, a missing key to an invalid replacement.
     func resolvingCredentialBlock(
+        provider: TranscriptionProvider,
         apiKeyConfigured: Bool,
         apiKeyValidity: APIKeyValidity,
         apiCreditsExhausted: Bool
     ) -> AppPhase {
         guard case .credentialsUnusable = self else { return self }
         let readiness = CredentialReadiness(
+            provider: provider,
             apiKeyConfigured: apiKeyConfigured,
             apiKeyValidity: apiKeyValidity,
             apiCreditsExhausted: apiCreditsExhausted

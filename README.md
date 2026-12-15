@@ -16,11 +16,11 @@ If you're looking for a macOS dictation app to daily-drive, you may be intereste
 
 I asked Codex and Claude to build a Wispr Flow alternative (didn't like its RAM usage). It turns out to be good enough that I uninstalled the others for the time being.
 
-**Scriber** is a native macOS dictation app that lives in the menu bar by default, built with Swift, SwiftUI, and AppKit. Let me rephrase: Scriber is an ElevenLabs Scribe v3 API wrapper written in Swift that works just like Wispr Flow (kinda).
+**Scriber** is a native macOS dictation app that lives in the menu bar by default, built with Swift, SwiftUI, and AppKit. Let me rephrase: Scriber is an ElevenLabs Scribe v3 (or Groq Whisper) API wrapper written in Swift that works just like Wispr Flow (kinda).
 
 - **~66-100MB of RAM usage when idle** (depending on how many saved dictations you have in history; sitting comfortably at ~80-90MB with ~1900 rows).
 - **<5MB of bundle size** (native Swift app).
-- **BYOK** (only supports **ElevenLabs**, for now; **not a privacy-focused option**).
+- **BYOK** (supports **ElevenLabs** and **Groq**; ElevenLabs is **not a privacy-focused option**, while Groq can be set to keep none of your recordings).
 - **Paste-fail detection** (jargon-y enough?)
     - like Wispr Flow, it notifies and copies the dictation to clipboard when pasting fails.
     - known quirk: [x.com](https://x.com) often consumes pasted text even when no text box is focused, so Scriber may often fail to detect paste failures (Wispr Flow also does in this scenario, so...). haven't found any other pasting "false-positive" scenario in apps and web apps I use.
@@ -144,7 +144,7 @@ Some of these are even better than the closed-source options above; the ones I t
 
 Requirements:
 - **macOS 26 Tahoe or newer** with **Apple silicon.** Scriber is built and tested on macOS 27; it supports macOS 26 but isn't regularly tested there.
-- An [ElevenLabs](https://elevenlabs.io/app/sign-up) API key.
+- An [ElevenLabs](https://elevenlabs.io/app/sign-up) or [Groq](https://console.groq.com) API key.
 
 ```bash
 brew install --cask gafiegarcia/scriber/scriber
@@ -154,7 +154,7 @@ Or [**download the latest release**](https://github.com/gafiegarcia/scriber/rele
 
 Scriber is signed and notarized. Once opened, follow the setup.
 
-Setup will ask for your ElevenLabs key, Microphone access, and Accessibility access. Scriber needs Accessibility because its whole job is typing into whatever app you are already in.
+Setup will ask you to pick ElevenLabs or Groq and paste its key, then for Microphone access and Accessibility access (called **Device Control and Data Access** on macOS 27). Scriber needs Accessibility because its whole job is typing into whatever app you are already in.
 
 Scriber keeps itself up to date: it checks GitHub once a day, downloads a new version quietly, and installs it the next time your Mac locks or you quit Scriber. Switch **Automatically update** off in Settings → General and it asks you first instead. Homebrew installs update the same way.
 

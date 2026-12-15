@@ -38,12 +38,12 @@ extension FocusedValues {
 }
 
 enum KeySaveFeedback {
-    case saved
+    case saved(TranscriptionProvider)
     case failed(String)
 
     var message: String {
         switch self {
-        case .saved: "API key verified with ElevenLabs and saved in your Mac login Keychain."
+        case .saved(let provider): "API key verified with \(provider.displayName) and saved in your Mac login Keychain."
         case .failed(let message): message
         }
     }
@@ -68,7 +68,7 @@ enum SettingsTab: String, Hashable, CaseIterable, Identifiable {
     case general
     case dictation
     case sound
-    case elevenLabs
+    case providers
     case permissions
 
     var id: Self { self }
@@ -78,7 +78,7 @@ enum SettingsTab: String, Hashable, CaseIterable, Identifiable {
         case .general: "General"
         case .dictation: "Dictation"
         case .sound: "Sound"
-        case .elevenLabs: "ElevenLabs"
+        case .providers: "Providers"
         case .permissions: "Permissions"
         }
     }
@@ -88,7 +88,7 @@ enum SettingsTab: String, Hashable, CaseIterable, Identifiable {
         case .general: "gearshape"
         case .dictation: "text.bubble"
         case .sound: "speaker.wave.2"
-        case .elevenLabs: "key"
+        case .providers: "key"
         case .permissions: "hand.raised"
         }
     }
@@ -102,7 +102,7 @@ extension MainWindowDestination {
     var settingsTab: SettingsTab? {
         switch self {
         case .dictation, .settings: nil
-        case .apiKey, .usage: .elevenLabs
+        case .apiKey, .usage: .providers
         case .microphone: .sound
         case .permissions: .permissions
         }
@@ -264,12 +264,12 @@ struct SettingsView: View {
     /// swallows every event, so only something outliving the tab can revoke it.
     @State private var activeShortcutRecorderID: String?
     /// Cleared whenever the window appears, which is a fact about the window and
-    /// not about the tab that happens to draw the field.
-    @State private var apiKey = ""
-    /// Set by a route into the key field, consumed by the pane once it exists.
+    /// not about the tab that happens to draw the fields.
+    @State private var apiKeys: [TranscriptionProvider: String] = [:]
+    /// Set by a route into a key field, consumed by the pane once it exists.
     /// The pane is not mounted in the turn that selects its tab, and a
     /// `@FocusState` write SwiftUI cannot satisfy yet is dropped, not queued.
-    @State private var pendingKeyFieldFocus = false
+    @State private var pendingKeyFieldFocus: TranscriptionProvider?
     @State private var refusalResetToken = 0
     /// Changes once per visit, and is the tab picker's identity. SwiftUI keeps a
     /// `Window` scene alive after its window closes — the same `NSScrollView`
@@ -293,7 +293,7 @@ struct SettingsView: View {
                 tabLabel(.general)
             }
             Tab(value: SettingsTab.dictation) {
-                DictationSettingsPane()
+                DictationSettingsPane { selectedTab = .providers }
             } label: {
                 tabLabel(.dictation)
             }
@@ -302,13 +302,13 @@ struct SettingsView: View {
             } label: {
                 tabLabel(.sound)
             }
-            Tab(value: SettingsTab.elevenLabs) {
-                ElevenLabsSettingsPane(
-                    apiKey: $apiKey,
+            Tab(value: SettingsTab.providers) {
+                ProvidersSettingsPane(
+                    apiKeys: $apiKeys,
                     pendingKeyFieldFocus: $pendingKeyFieldFocus
                 )
             } label: {
-                tabLabel(.elevenLabs)
+                tabLabel(.providers)
             }
             Tab(value: SettingsTab.permissions) {
                 PermissionsSettingsPane()
@@ -349,7 +349,7 @@ struct SettingsView: View {
             }
         }
         .onAppear {
-            apiKey = ""
+            apiKeys = [:]
             runtime.coordinator.refreshPermissions(source: .settings)
             applyMainWindowRequest(runtime.coordinator.mainWindowRequest)
         }
@@ -380,7 +380,7 @@ struct SettingsView: View {
     private func applyMainWindowRequest(_ request: MainWindowRequest?) {
         guard let request else { return }
         if let tab = request.destination.settingsTab { selectedTab = tab }
-        if request.destination == .apiKey { pendingKeyFieldFocus = true }
+        if request.destination == .apiKey { pendingKeyFieldFocus = runtime.preferences.transcriptionProvider }
         // Deferred one turn. Clearing the request writes an `@Published` this
         // view is observing, from inside that view's own update, which is the
         // shape AttributeGraph aborts the process for.
@@ -667,6 +667,7 @@ private struct GeneralSettingsPane: View {
 private struct DictationSettingsPane: View {
     @EnvironmentObject private var runtime: AppRuntime
     @Environment(\.modelContext) private var modelContext
+    let onConfigureProviders: () -> Void
     @State private var newKeyterm = ""
     @State private var keytermError: String?
     @State private var confirmClearHistory = false
@@ -700,12 +701,24 @@ private struct DictationSettingsPane: View {
     var body: some View {
         SettingsPane(accessibilityIdentifier: "settings-dictation-pane") {
             Section {
+                providerSetting
+            }
+            Section {
                 Picker("Language", selection: $runtime.preferences.languageCode) {
                     Text("Automatic").tag("auto")
                     Text("English").tag("en")
                     Text("Indonesian").tag("id")
                 }
-                Toggle("Remove filler words and false starts", isOn: $runtime.preferences.noVerbatim)
+                if provider.removesFillerWords {
+                    Toggle("Remove filler words and false starts", isOn: $runtime.preferences.noVerbatim)
+                } else {
+                    SettingsToggle(
+                        "Remove filler words and false starts",
+                        caption: "Only ElevenLabs offers this.",
+                        isOn: $runtime.preferences.noVerbatim
+                    )
+                    .disabled(true)
+                }
                 // Field, captions, and the added-terms list share one Form row so
                 // the grouped form draws no divider between them. A divider per
                 // keyterm reads as more settings rows rather than as the contents
@@ -774,8 +787,12 @@ private struct DictationSettingsPane: View {
                     if !runtime.preferences.keyterms.isEmpty {
                         KeytermsCard(terms: runtime.preferences.keyterms, onRemove: removeKeyterm)
                     }
-                    Text("ElevenLabs applies an additional usage charge when keyterms are sent.")
-                        .font(SettingsPaneLayout.cardCaption).foregroundStyle(.secondary)
+                    Text(
+                        provider.acceptsKeyterms
+                            ? "ElevenLabs applies an additional usage charge when keyterms are sent."
+                            : "Only ElevenLabs uses keyterms, so dictation through Groq leaves them out."
+                    )
+                    .font(SettingsPaneLayout.cardCaption).foregroundStyle(.secondary)
                 }
             }
             Section {
@@ -817,6 +834,60 @@ private struct DictationSettingsPane: View {
         // Settings on the tab it was left on. An unselected tab is not mounted,
         // and `SettingsView` gives the picker a new identity per visit.
         .task { refreshClearableCount() }
+    }
+
+    private var provider: TranscriptionProvider { runtime.preferences.transcriptionProvider }
+
+    /// Only providers with a verified key are offered, so choosing one is never a
+    /// way to stop dictation working. The provider already in use stays listed
+    /// whatever its key's state, so the picker never shows a blank.
+    private var providerChoices: [TranscriptionProvider] {
+        TranscriptionProvider.allCases.filter { runtime.preferences.keyVerified($0) || $0 == provider }
+    }
+
+    /// The provider, the model under it when there is a choice, and the way to
+    /// the keys — one row, because a divider between a setting and the setting it
+    /// governs reads as two unrelated settings.
+    private var providerSetting: some View {
+        VStack(alignment: .leading, spacing: SettingsPaneLayout.nestedSettingGap) {
+            Picker(selection: Binding(
+                get: { provider },
+                set: { runtime.coordinator.selectTranscriptionProvider($0) }
+            )) {
+                ForEach(providerChoices) { choice in
+                    Text(choice.displayName).tag(choice)
+                }
+            } label: {
+                Text("Provider")
+                Text(provider.summary)
+                    .padding(.top, SettingsPaneLayout.captionGap)
+            }
+            .accessibilityIdentifier("transcription-provider")
+            if provider.models.count > 1 {
+                Picker(selection: $runtime.preferences.groqModel) {
+                    ForEach(provider.models) { model in
+                        Text(model == provider.recommendedModel ? "\(model.displayName) (Recommended)" : model.displayName)
+                            .tag(model)
+                    }
+                } label: {
+                    Text("Model")
+                    Text(runtime.preferences.groqModel.summary)
+                        .padding(.top, SettingsPaneLayout.captionGap)
+                }
+                .accessibilityIdentifier("transcription-model")
+                .padding(.leading, 18)
+            }
+            HStack {
+                if providerChoices.count < TranscriptionProvider.allCases.count {
+                    Text("Add a key under Providers to choose another provider.")
+                        .font(SettingsPaneLayout.cardCaption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Button("Configure Providers…", action: onConfigureProviders)
+                    .accessibilityIdentifier("configure-providers")
+            }
+        }
     }
 
     private var canAddKeyterm: Bool {
@@ -976,8 +1047,7 @@ private struct SoundSettingsPane: View {
                 }
                 // Do not: remember a reading past the view that took it. A badge
                 // outliving what it was read from asserts something nobody has
-                // checked — the mistake the ElevenLabs tab's sticky "Verified"
-                // made.
+                // checked — the mistake the key tab's sticky "Verified" made.
                 .onAppear { runtime.coordinator.beginWatchingInputVolume() }
                 .onDisappear { runtime.coordinator.endWatchingInputVolume() }
                 .onChange(of: runtime.preferences.audioInputSelection) { _, _ in
@@ -1032,87 +1102,29 @@ private struct SoundSettingsPane: View {
     }
 }
 
-private struct ElevenLabsSettingsPane: View {
+/// One section per provider, in the order setup offers them. Each holds its own
+/// key, so both can be verified at once and the Dictation tab can switch between
+/// them without asking for a key again.
+private struct ProvidersSettingsPane: View {
     @EnvironmentObject private var runtime: AppRuntime
     @Environment(\.openWindow) private var openWindow
-    @Binding var apiKey: String
-    @Binding var pendingKeyFieldFocus: Bool
-    @State private var keyFeedback: KeySaveFeedback?
-    @State private var isCheckingAPIKey = false
-    @State private var isRemovingAPIKey = false
-    @State private var confirmRemoveKey = false
+    @Binding var apiKeys: [TranscriptionProvider: String]
+    @Binding var pendingKeyFieldFocus: TranscriptionProvider?
     @State private var showsDataUseHelp = false
-    @FocusState private var apiKeyFieldFocused: Bool
 
     var body: some View {
-        SettingsPane(accessibilityIdentifier: "settings-elevenlabs-pane") {
+        SettingsPane(accessibilityIdentifier: "settings-providers-pane") {
             Section {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 10) {
-                        SecureField(
-                            text: $apiKey,
-                            prompt: Text(
-                                runtime.preferences.apiKeyConfigured
-                                    ? "Enter a new API key to replace the stored key"
-                                    : "Paste your ElevenLabs API key"
-                            )
-                        ) {
-                            Text("ElevenLabs API key")
-                        }
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .disabled(isCheckingAPIKey)
-                            .focused($apiKeyFieldFocused)
-                            .onSubmit(submitAPIKey)
-                        // Trailing the field, as it is in setup: the same task in
-                        // two places, laid out the same way.
-                        Button(action: submitAPIKey) {
-                            HStack(spacing: 6) {
-                                // Beside the title, not instead of it. Replacing
-                                // it resizes the button, and the field beside it
-                                // takes the change.
-                                if isCheckingAPIKey { ActivitySpinner() }
-                                Text("Save API Key")
-                            }
-                        }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(!canSubmitAPIKey)
-                    }
-                    HStack {
-                        if let keyFeedback {
-                            Label(keyFeedback.message, systemImage: keyFeedback.systemImage)
-                                .font(SettingsPaneLayout.cardCaption)
-                                .foregroundStyle(keyFeedback.color)
-                                .lineLimit(2)
-                                .accessibilityIdentifier("api-key-save-feedback")
-                        } else if apiKey.isEmpty {
-                            apiKeyStatusLabel
-                        }
-                        Spacer(minLength: 0)
-                    }
-                }
-                // Its own row, so destroying a key is not offered from the same line
-                // as saving one, and leading, where it does not compete with Save.
-                // Confirmed, because the key does not come back.
-                if runtime.preferences.apiKeyConfigured {
-                    HStack {
-                        Button("Remove API Key…", role: .destructive) {
-                            confirmRemoveKey = true
-                        }
-                        .disabled(isCheckingAPIKey || isRemovingAPIKey)
-                        .accessibilityIdentifier("remove-api-key")
-                        Spacer(minLength: 0)
-                    }
-                }
+                ProviderKeyRows(
+                    provider: .elevenLabs,
+                    apiKey: keyBinding(.elevenLabs),
+                    pendingKeyFieldFocus: $pendingKeyFieldFocus
+                )
             } header: {
-                VStack(alignment: .leading, spacing: SettingsPaneLayout.captionGap) {
-                    Text("API Key")
-                    Text("Scriber needs a key with Speech to Text access. [Create a free ElevenLabs account](https://elevenlabs.io/app/sign-up), then [add an API key](https://elevenlabs.io/app/developers/api-keys). Enable User → Read on that key as well to show your credits here.")
-                        .font(SettingsPaneLayout.pageCaption)
-                        .fontWeight(.regular)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                providerHeader(
+                    .elevenLabs,
+                    setup: "Scriber needs a key with Speech to Text access. [Create a free ElevenLabs account](https://elevenlabs.io/app/sign-up), then [add an API key](https://elevenlabs.io/app/developers/api-keys). Enable User → Read on that key as well to show your credits here."
+                )
             }
             // Guarded here rather than inside the block: `subscriptionUsageView`
             // renders nothing while a valid key's usage has yet to arrive, and an
@@ -1127,30 +1139,25 @@ private struct ElevenLabsSettingsPane: View {
             Section {
                 EmptyView()
             } footer: {
-                pageActions
+                elevenLabsActions
             }
-        }
-        .confirmationDialog("Remove the stored API key?", isPresented: $confirmRemoveKey) {
-            Button("Remove API Key", role: .destructive) { removeAPIKey() }
-        } message: {
-            Text("Dictation stops working until you enter a key again. Scriber cannot recover the removed key.")
-        }
-        .onChange(of: apiKey) { _, newValue in
-            if !newValue.isEmpty { keyFeedback = nil }
-        }
-        // The save receipt is drawn instead of the validity badge, not beside it,
-        // so a key that stopped verifying after it was saved went on reading
-        // "verified and saved" until the window was closed and reopened. A failed
-        // save is left alone: it changes nothing stored, so it cannot land here.
-        .onChange(of: runtime.preferences.apiKeyValidity) { _, validity in
-            if validity != .valid { keyFeedback = nil }
-        }
-        // `initial: true` covers the ordinary case, where the flag was already
-        // set by the route that selected this tab before the pane existed.
-        .onChange(of: pendingKeyFieldFocus, initial: true) { _, pending in
-            guard pending else { return }
-            apiKeyFieldFocused = true
-            pendingKeyFieldFocus = false
+            Section {
+                ProviderKeyRows(
+                    provider: .groq,
+                    apiKey: keyBinding(.groq),
+                    pendingKeyFieldFocus: $pendingKeyFieldFocus
+                )
+            } header: {
+                providerHeader(
+                    .groq,
+                    setup: "[Create a free Groq account](https://console.groq.com), then [add an API key](https://console.groq.com/keys). The free plan covers 2 hours of audio and 100 requests a day."
+                )
+            }
+            Section {
+                EmptyView()
+            } footer: {
+                groqActions
+            }
         }
         // The validity shown here is a stored preference, so without this the tab
         // can report a verdict nothing has re-checked since the launch that wrote
@@ -1159,14 +1166,59 @@ private struct ElevenLabsSettingsPane: View {
         .onAppear { runtime.coordinator.validateStoredAPIKey() }
     }
 
-    /// The tab's own controls, not the credits card's — they answer to the whole
-    /// ElevenLabs tab, and only happen to be about what it sends.
+    private func keyBinding(_ provider: TranscriptionProvider) -> Binding<String> {
+        Binding(
+            get: { apiKeys[provider, default: ""] },
+            set: { apiKeys[provider] = $0 }
+        )
+    }
+
+    /// The provider's name, what it is, and how to get a key. The description is
+    /// the one setup shows beside the same choice.
+    private func providerHeader(_ provider: TranscriptionProvider, setup: LocalizedStringKey) -> some View {
+        VStack(alignment: .leading, spacing: SettingsPaneLayout.captionGap) {
+            HStack(spacing: 6) {
+                Text(provider.displayName)
+                if provider == runtime.preferences.transcriptionProvider {
+                    Text("Used for dictation")
+                        .font(SettingsPaneLayout.cardCaption)
+                        .fontWeight(.regular)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Group {
+                Text(provider.summary)
+                Text(setup)
+            }
+            .font(SettingsPaneLayout.pageCaption)
+            .fontWeight(.regular)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// Groq's account settings hold the one switch worth changing, and it is
+    /// already the safer way round by default, so a link to it is the whole of
+    /// the guidance — no walkthrough the way ElevenLabs' buried switch needs.
+    private var groqActions: some View {
+        SettingsPageActions {
+            Link("Your Data at Groq", destination: GroqDataUse.yourDataURL)
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("groq-your-data")
+            Link("Open Data Controls", destination: GroqDataUse.dataControlsURL)
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("groq-data-controls")
+        }
+    }
+
+    /// ElevenLabs' own controls, not the credits card's — they answer to the
+    /// whole of ElevenLabs, and only happen to be about what it sends.
     ///
     /// **Configure Data Use…** carries its subject on its own. A sentence above it
     /// saying the same thing was tried and read as nagging rather than as
     /// informing — the button names the subject, which is what someone who has
     /// never heard of the setting needs in order to press it.
-    private var pageActions: some View {
+    private var elevenLabsActions: some View {
         SettingsPageActions {
             Link("Privacy Policy", destination: DataUseGuidance.privacyPolicyURL)
                 .buttonStyle(.bordered)
@@ -1196,7 +1248,7 @@ private struct ElevenLabsSettingsPane: View {
                 // Scriber does keep something: every transcript goes into
                 // Dictation history on disk. Saying it keeps nothing would be the
                 // one claim here a skeptical reader could check and disprove.
-                Text("Your recordings go to ElevenLabs to be transcribed, and nowhere else. The transcripts are saved locally on your Mac, in Dictation history.")
+                Text("Your recordings go only to the provider dictation uses, to be transcribed. The transcripts are saved locally on your Mac, in Dictation history.")
                     .font(.callout)
                     // A Form footer styles everything inside it as secondary, and
                     // a popover presented from one inherits that — which is why
@@ -1211,59 +1263,9 @@ private struct ElevenLabsSettingsPane: View {
     }
 
     private var showsUsageSection: Bool {
-        guard runtime.preferences.apiKeyValidity == .valid else { return false }
+        guard runtime.preferences.elevenLabsKeyValidity == .valid else { return false }
         return runtime.preferences.subscriptionUsage != nil
             || runtime.coordinator.subscriptionUsageUnavailable
-    }
-
-    private var canSubmitAPIKey: Bool {
-        !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isCheckingAPIKey
-    }
-
-    private func submitAPIKey() {
-        guard canSubmitAPIKey else { return }
-        Task { await saveKey() }
-    }
-
-    private func removeAPIKey() {
-        guard !isRemovingAPIKey else { return }
-        isRemovingAPIKey = true
-        Task {
-            defer { isRemovingAPIKey = false }
-            do {
-                try await runtime.coordinator.removeAPIKey()
-                apiKey = ""
-                keyFeedback = nil
-            } catch {
-                keyFeedback = .failed(error.localizedDescription)
-            }
-        }
-    }
-
-    private func saveKey() async {
-        guard !isCheckingAPIKey else { return }
-        isCheckingAPIKey = true
-        defer { isCheckingAPIKey = false }
-        do {
-            try await runtime.coordinator.validateAndSaveAPIKey(apiKey)
-            keyFeedback = .saved
-            apiKey = ""
-        } catch {
-            keyFeedback = .failed(error.localizedDescription)
-        }
-    }
-
-    @ViewBuilder private var apiKeyStatusLabel: some View {
-        if runtime.preferences.apiKeyConfigured {
-            switch runtime.preferences.apiKeyValidity {
-            case .valid:
-                Label("Verified", systemImage: "checkmark.shield.fill").foregroundStyle(.green)
-            case .invalid:
-                Label("Invalid", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
-            case .unchecked:
-                Label("Stored in Login Keychain", systemImage: "shield")
-            }
-        }
     }
 
     @ViewBuilder private var subscriptionUsageView: some View {
@@ -1383,6 +1385,162 @@ private struct ElevenLabsSettingsPane: View {
     }
 }
 
+/// One provider's key: the field, what became of the last save, and the way to
+/// remove it. Each provider's rows keep their own state, so checking one key
+/// never disables the other's field.
+private struct ProviderKeyRows: View {
+    @EnvironmentObject private var runtime: AppRuntime
+    let provider: TranscriptionProvider
+    @Binding var apiKey: String
+    @Binding var pendingKeyFieldFocus: TranscriptionProvider?
+    @State private var keyFeedback: KeySaveFeedback?
+    @State private var isCheckingAPIKey = false
+    @State private var isRemovingAPIKey = false
+    @State private var confirmRemoveKey = false
+    @FocusState private var apiKeyFieldFocused: Bool
+
+    private var identifierSuffix: String { provider == .elevenLabs ? "" : "-\(provider.rawValue)" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                SecureField(
+                    text: $apiKey,
+                    prompt: Text(
+                        runtime.preferences.keyConfigured(provider)
+                            ? "Enter a new API key to replace the stored key"
+                            : "Paste your \(provider.displayName) API key"
+                    )
+                ) {
+                    Text("\(provider.displayName) API key")
+                }
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(isCheckingAPIKey)
+                    .focused($apiKeyFieldFocused)
+                    .onSubmit(submitAPIKey)
+                    .accessibilityIdentifier("api-key-field\(identifierSuffix)")
+                // Trailing the field, as it is in setup: the same task in
+                // two places, laid out the same way.
+                Button(action: submitAPIKey) {
+                    HStack(spacing: 6) {
+                        // Beside the title, not instead of it. Replacing
+                        // it resizes the button, and the field beside it
+                        // takes the change.
+                        if isCheckingAPIKey { ActivitySpinner() }
+                        Text("Save API Key")
+                    }
+                }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canSubmitAPIKey)
+            }
+            HStack {
+                if let keyFeedback {
+                    Label(keyFeedback.message, systemImage: keyFeedback.systemImage)
+                        .font(SettingsPaneLayout.cardCaption)
+                        .foregroundStyle(keyFeedback.color)
+                        .lineLimit(2)
+                        .accessibilityIdentifier("api-key-save-feedback\(identifierSuffix)")
+                } else if apiKey.isEmpty {
+                    apiKeyStatusLabel
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .onChange(of: apiKey) { _, newValue in
+            if !newValue.isEmpty { keyFeedback = nil }
+        }
+        // The save receipt is drawn instead of the validity badge, not beside it,
+        // so a key that stopped verifying after it was saved went on reading
+        // "verified and saved" until the window was closed and reopened. A failed
+        // save is left alone: it changes nothing stored, so it cannot land here.
+        .onChange(of: runtime.preferences.keyValidity(provider)) { _, validity in
+            if validity != .valid { keyFeedback = nil }
+        }
+        // `initial: true` covers the ordinary case, where the request was already
+        // set by the route that selected this tab before the pane existed.
+        .onChange(of: pendingKeyFieldFocus, initial: true) { _, pending in
+            guard pending == provider else { return }
+            apiKeyFieldFocused = true
+            pendingKeyFieldFocus = nil
+        }
+        // Its own row, so destroying a key is not offered from the same line
+        // as saving one, and leading, where it does not compete with Save.
+        // Confirmed, because the key does not come back.
+        if runtime.preferences.keyConfigured(provider) {
+            HStack {
+                Button("Remove API Key…", role: .destructive) {
+                    confirmRemoveKey = true
+                }
+                .disabled(isCheckingAPIKey || isRemovingAPIKey)
+                .accessibilityIdentifier("remove-api-key\(identifierSuffix)")
+                Spacer(minLength: 0)
+            }
+            .confirmationDialog("Remove the stored \(provider.displayName) API key?", isPresented: $confirmRemoveKey) {
+                Button("Remove API Key", role: .destructive) { removeAPIKey() }
+            } message: {
+                Text(removalConsequence)
+            }
+        }
+    }
+
+    private var removalConsequence: String {
+        provider == runtime.preferences.transcriptionProvider
+            ? "Dictation stops working until you enter a key again. Scriber cannot recover the removed key."
+            : "Scriber cannot recover the removed key."
+    }
+
+    private var canSubmitAPIKey: Bool {
+        !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isCheckingAPIKey
+    }
+
+    private func submitAPIKey() {
+        guard canSubmitAPIKey else { return }
+        Task { await saveKey() }
+    }
+
+    private func removeAPIKey() {
+        guard !isRemovingAPIKey else { return }
+        isRemovingAPIKey = true
+        Task {
+            defer { isRemovingAPIKey = false }
+            do {
+                try await runtime.coordinator.removeAPIKey(for: provider)
+                apiKey = ""
+                keyFeedback = nil
+            } catch {
+                keyFeedback = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private func saveKey() async {
+        guard !isCheckingAPIKey else { return }
+        isCheckingAPIKey = true
+        defer { isCheckingAPIKey = false }
+        do {
+            try await runtime.coordinator.validateAndSaveAPIKey(apiKey, for: provider)
+            keyFeedback = .saved(provider)
+            apiKey = ""
+        } catch {
+            keyFeedback = .failed(error.localizedDescription)
+        }
+    }
+
+    @ViewBuilder private var apiKeyStatusLabel: some View {
+        if runtime.preferences.keyConfigured(provider) {
+            switch runtime.preferences.keyValidity(provider) {
+            case .valid:
+                Label("Verified", systemImage: "checkmark.shield.fill").foregroundStyle(.green)
+            case .invalid:
+                Label("Invalid", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+            case .unchecked:
+                Label("Stored in Login Keychain", systemImage: "shield")
+            }
+        }
+    }
+}
+
 private struct PermissionsSettingsPane: View {
     @EnvironmentObject private var runtime: AppRuntime
 
@@ -1390,7 +1548,7 @@ private struct PermissionsSettingsPane: View {
         SettingsPane(accessibilityIdentifier: "settings-permissions-pane") {
             Section {
                 PermissionStatusRow(
-                    title: "Accessibility",
+                    title: ScriberPermission.accessibility.displayName,
                     systemImage: "keyboard",
                     allowed: runtime.coordinator.accessibilityGranted
                 ) {
@@ -1453,7 +1611,9 @@ struct AccessibilityPermissionButton: View {
 
     var body: some View {
         if runtime.coordinator.accessibilityGranted {
-            Button("Open Accessibility Settings") { runtime.coordinator.openAccessibilitySettings() }
+            Button("Open \(ScriberPermission.accessibility.displayName) Settings") {
+                runtime.coordinator.openAccessibilitySettings()
+            }
                 .accessibilityIdentifier("open-accessibility-settings")
         } else {
             Button("Allow") { runtime.coordinator.allowAccessibility() }

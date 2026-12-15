@@ -681,7 +681,7 @@ struct ScriberApp: App {
             CommandGroup(replacing: .singleWindowList) {}
         }
 
-        // Opened from Settings' ElevenLabs tab. A window rather than a sheet on
+        // Opened from Settings' Providers tab. A window rather than a sheet on
         // Settings, because the guidance offers a sheet of its own and a sheet
         // cannot present one.
         Window(AppWindowIdentity.dataUseTitle, id: AppWindowIdentity.dataUseSceneID) {

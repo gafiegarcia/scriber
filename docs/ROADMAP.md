@@ -8,7 +8,6 @@ Work Scriber has committed to. Each item is a title and a link; the detail — t
 - [ ] **Give setup's flow one piece of state instead of fourteen.** ([Notion task](https://app.notion.com/p/3c37193704028104a1dad44d1de257e5))
 - [ ] **Share the ElevenLabs key field between setup and Settings.** ([Notion task](https://app.notion.com/p/3c371937040281578377f811f00a5492))
 - [ ] **Fold the welcome step into `OnboardingPage`.** ([Notion task](https://app.notion.com/p/3c371937040281a9b52fecf01417d3d2))
-- [ ] **Follow macOS on what the Accessibility permission is called.** ([Notion task](https://app.notion.com/p/3d271937040281d99c54cfd0b67d8b3c))
 - [ ] **Move logic out of the checks that need a human to run them.** ([Notion task](https://app.notion.com/p/3ba7193704028047a22cd8cd95f310fc))
 - [ ] **Find out whether macOS now draws the pill's specular rim itself.** ([Notion task](https://app.notion.com/p/3ce71937040280c090f0db66c9cb80d4))
 - [ ] **Reconsider where the in-app warning lives.** ([Notion task](https://app.notion.com/p/3c47193704028188b789e58121a66b19))
@@ -33,7 +32,6 @@ Work Scriber has committed to. Each item is a title and a link; the detail — t
 
 ## Long-term
 
-- [ ] **Support other providers like Groq.** ([Notion task](https://app.notion.com/p/3d27193704028150b2eacbea0832c776))
 - [ ] **Decide what "Transcription" means once it is also a workspace.** ([Notion task](https://app.notion.com/p/3c571937040281b898b3c8a76b2c85d0))
 - [ ] **Build the long-form Transcription workspace.** ([Notion task](https://app.notion.com/p/3d27193704028172a0f1d76e0aadc180))
 - [ ] **Order the toolbar for two workspaces.** ([Notion task](https://app.notion.com/p/3d2719370402814e9a09ec2bedf55e39))

@@ -111,7 +111,7 @@ Judged by eye. Switch appearance only — a Scriber window cannot see the deskto
 - The toolbar, the sticky day headers, the warning control, the list's row separators, and the copy and deletion toasts, in both appearances. Spec: Identity and workspace boundary — "Every surface reads comfortably in both light and dark appearance"
 - The pill over both a light and a dark desktop. Wallpaper is a real variable here and nowhere else. Spec: Identity and workspace boundary — "the one place the wallpaper behind it is a real variable"
 - Scroll a Settings tab taller than the window — General is one — in both appearances, watching the scroll indicator and the cards' margins. Spec: Identity and workspace boundary — "A Settings tab scrolls under its toolbar"
-- The end-of-tab buttons on General and ElevenLabs, side by side, and against System Settings where the same shape appears at the bottom of a pane. Reading each tab on its own hides this: the gap only looks wrong beside a correct one. Spec: Product goal — "The gap above such an action is what says it is the tab's"
+- The end-of-tab buttons on General and Providers, side by side, and against System Settings where the same shape appears at the bottom of a pane. Reading each tab on its own hides this: the gap only looks wrong beside a correct one. Spec: Product goal — "The gap above such an action is what says it is the tab's"
 
 ## When real history or transcription recovery changes
 
@@ -121,13 +121,14 @@ Judged by eye. Switch appearance only — a Scriber window cannot see the deskto
 
 ## When the data-use guidance changes
 
-- Settings ▸ ElevenLabs: press **Privacy Policy**, and open the help button's popover. Spec: Permissions and app lifecycle — "Settings offers the same guidance on demand"
+- Settings ▸ Providers: press **Privacy Policy**, and open the help button's popover. Spec: Permissions and app lifecycle — "Settings offers the same guidance on demand"
 - Press **Configure Data Use…** twice — one window, not two. Open **Show me where to turn it off** from inside it, then **Close**. Check the Window menu and the Dock while it is up. Spec: Identity and workspace boundary — "None of Scriber's windows appear in the system Window menu"
 - Switch **Show in menu bar** off on General, then press **Configure Data Use…** again. This is the trap: a button that reaches its window through the menu bar icon rather than through its own view stops working exactly here, and does it silently. Spec: Product goal — "windows, launch-at-login, and global shortcuts continue independently"
 
 ## When credentials, Keychain storage, or usage change
 
-- **Only with a disposable second key whose full value is held outside Scriber.** Save it, quit and reopen Scriber, restart macOS, then use Settings → ElevenLabs → Remove API Key…. Restore the intended key afterwards, and never run this against the only recoverable one. Spec: Persistence and security — "survive a macOS restart, without a further login-Keychain prompt"
+- **Only with a disposable second key whose full value is held outside Scriber.** Save it, quit and reopen Scriber, restart macOS, then use Settings → Providers → Remove API Key…. Restore the intended key afterwards, and never run this against the only recoverable one. Spec: Persistence and security — "survive a macOS restart, without a further login-Keychain prompt"
+- With a Groq key of your own, save it under Settings → Providers, choose Groq in Settings → Dictation, and dictate once with each model. Then switch back to ElevenLabs and dictate again. **Spends API credit on both services; ask first** — Groq's free plan covers a short test. Spec: Recording and transcription — "through the provider the user chose"
 - **Only when an already exhausted account or a disposable zero-credit key is available** — never consume credits to reach exhaustion. Dictate: it must record and attempt, never refuse. The pill that follows names where the dictation went and when the credits reset, and **See History** opens the row holding it. Take the recovery action and see where it lands. Spec: Recording and transcription — "Exhausted credits never refuse a dictation"
 - With User → Read disabled on an otherwise valid Speech-to-Text key, dictate, then restore User → Read and retry. **Spends API credit; ask first.** Spec: Recording and transcription — "A key with Speech-to-Text access remains verified and usable"
 
@@ -168,7 +169,7 @@ Add `--ui-testing --ui-testing-onboarding --ui-testing-onboarding-unlocked` to a
 - Reach the step with both grants already given, and check the whole card fits without the page scrolling. Spec: Permissions and app lifecycle — "Each step reads live state"
 - Watch the menu bar's orange recording indicator across the whole flow. It appears on this step and on no other — Scriber holds the input open only where it draws a meter from it, and Try it opens and closes it around the dictation itself. Spec: Recording and transcription — "A level meter runs only when asked"
 
-### Its ElevenLabs key step
+### Its provider and key step
 
 - Delete Scriber's key from Keychain Access, then open setup. The badge and the gate both speak for a Keychain item, and the preferences behind them do not change when that item is deleted, so setup has to look rather than remember. Spec: Permissions and app lifecycle — "a key that verified"
 - Delete the key while the step already shows **Verified**, then step forward and back. Re-checking on every arrival is the only thing standing between a deleted key and a finished setup. Spec: Permissions and app lifecycle — "Each step reads live state"

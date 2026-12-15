@@ -6,7 +6,7 @@ Prerequisites, signing, building, installing, and first launch. The [README](../
 
 - macOS 26 or later to run the app; macOS 27 to build it, since the toolchain below requires it
 - Xcode 27 with Swift 6.4; Command Line Tools alone do not contain the SwiftUI and SwiftData macro plugins. The build commands below use whichever Xcode `xcode-select -p` names, so point it at this one with `sudo xcode-select -s /Applications/Xcode.app` if it names another
-- An ElevenLabs API key with Speech to Text access
+- An ElevenLabs API key with Speech to Text access, or a Groq API key
 
 ## Signing setup
 
@@ -101,7 +101,7 @@ Open it by path, never `open -a Scriber`. That resolves by name through Launch S
 
 The stable path matters because Accessibility, Microphone, Launch at Login, and Keychain authorization are associated with the installed application. Never rename the `.app` bundle; doing so invalidates its signature.
 
-A Developer ID signature does not change between builds, so the login-Keychain authorization for the stored ElevenLabs key is granted once and then holds. Debug builds still prompt on each freshly built binary, because `Apple Development` re-identifies the app every time — unless they take the Developer ID override under [Developer ID (maintainer only)](#developer-id-maintainer-only).
+A Developer ID signature does not change between builds, so the login-Keychain authorization for each stored provider key is granted once and then holds. Debug builds still prompt on each freshly built binary, because `Apple Development` re-identifies the app every time — unless they take the Developer ID override under [Developer ID (maintainer only)](#developer-id-maintainer-only).
 
 ## When Accessibility looks enabled but is not
 
@@ -125,4 +125,4 @@ done
 
 ## First launch
 
-Onboarding requests the ElevenLabs key, Microphone access, Accessibility access, the option to launch at login, and the other-audio-muting preference. Default shortcuts are Hold `Fn` and Hands-free `Fn-Space`. If macOS still performs a Globe/Fn action during shortcut testing, set that action to **Do Nothing** in System Settings.
+Onboarding asks for a transcription provider and its key, Microphone access, Accessibility access, the option to launch at login, and the other-audio-muting preference. Default shortcuts are Hold `Fn` and Hands-free `Fn-Space`. If macOS still performs a Globe/Fn action during shortcut testing, set that action to **Do Nothing** in System Settings.

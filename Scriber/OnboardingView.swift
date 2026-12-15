@@ -246,8 +246,7 @@ struct OnboardingView: View {
         case .apiKey:
             !isCheckingAPIKey
                 && !runtime.coordinator.isCheckingStoredAPIKey
-                && runtime.preferences.apiKeyConfigured
-                && runtime.preferences.apiKeyValidity == .valid
+                && runtime.preferences.keyVerified(runtime.preferences.transcriptionProvider)
         case .permissions:
             runtime.coordinator.microphoneGranted
                 && (microphoneSignalObserved || microphoneTestSkipped)
@@ -409,7 +408,7 @@ struct OnboardingView: View {
     private func isSatisfied(_ candidate: OnboardingStep) -> Bool {
         switch candidate {
         case .apiKey:
-            runtime.preferences.apiKeyConfigured && runtime.preferences.apiKeyValidity == .valid
+            runtime.preferences.keyVerified(runtime.preferences.transcriptionProvider)
         case .permissions:
             runtime.coordinator.microphoneGranted && runtime.coordinator.accessibilityGranted
         default:

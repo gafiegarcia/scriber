@@ -126,7 +126,9 @@ final class AppCoordinator: ObservableObject {
     private let servicesAllowed: Bool
     private let persistenceAvailable: Bool
     private let permissionReadinessOverride: PermissionReadiness?
-    private let keychain = KeychainStore()
+    private func keychain(_ provider: TranscriptionProvider) -> KeychainStore {
+        KeychainStore(provider: provider)
+    }
     private let recorder = AudioRecorder()
     /// What the user has asked for, which a session still opening cannot answer
     /// yet. Every gesture that starts, stops or cancels a dictation goes through
@@ -238,9 +240,32 @@ final class AppCoordinator: ObservableObject {
         silencedRuns.contains(run)
     }
     private var checkedStoredAPIKeyThisLaunch = false
-    @Published private(set) var isCheckingStoredAPIKey = false
-    private var storedAPIKeyValidationTask: Task<Void, Never>?
-    private var credentialRevision = CredentialRevision()
+    /// The providers whose stored key is being checked right now. Each provider's
+    /// check, task and revision are its own, so saving one key cannot strand or
+    /// drop the check of the other.
+    @Published private(set) var checkingStoredAPIKeys: Set<TranscriptionProvider> = []
+    private var storedAPIKeyValidationTasks: [TranscriptionProvider: Task<Void, Never>] = [:]
+    private var credentialRevisions: [TranscriptionProvider: CredentialRevision] = [:]
+
+    func isCheckingStoredAPIKey(for provider: TranscriptionProvider) -> Bool {
+        checkingStoredAPIKeys.contains(provider)
+    }
+
+    private func credentialRevision(_ provider: TranscriptionProvider) -> UInt {
+        credentialRevisions[provider, default: CredentialRevision()].current
+    }
+
+    private func credentialRevisionMatches(_ provider: TranscriptionProvider, _ revision: UInt) -> Bool {
+        credentialRevisions[provider, default: CredentialRevision()].matches(revision)
+    }
+
+    private func advanceCredentialRevision(_ provider: TranscriptionProvider) {
+        credentialRevisions[provider, default: CredentialRevision()].advance()
+    }
+
+    private func setCheckingStoredAPIKey(_ checking: Bool, for provider: TranscriptionProvider) {
+        if checking { checkingStoredAPIKeys.insert(provider) } else { checkingStoredAPIKeys.remove(provider) }
+    }
     /// Whether setup is being walked a second time. `onboardingDismissed` cannot
     /// answer it — Redo Setup clears that — and the two differ in what a step
     /// offers: a first run recommends, a redo shows what is already there.
@@ -510,22 +535,42 @@ final class AppCoordinator: ObservableObject {
         )
     }
 
+    /// About the provider dictation uses. A problem with the other provider's key
+    /// stops nothing, so it is reported where that key is entered and nowhere
+    /// else.
     var credentialReadiness: CredentialReadiness {
-        CredentialReadiness(
-            apiKeyConfigured: preferences.apiKeyConfigured,
-            apiKeyValidity: preferences.apiKeyValidity,
+        let provider = preferences.transcriptionProvider
+        return CredentialReadiness(
+            provider: provider,
+            apiKeyConfigured: preferences.keyConfigured(provider),
+            apiKeyValidity: preferences.keyValidity(provider),
             apiCreditsExhausted: creditsWarningApplies
         )
     }
 
-    /// The stored exhaustion, less any reset that has already happened. Every
+    /// The stored exhaustion, less any reset that has already happened, and only
+    /// while dictation goes to ElevenLabs — the one provider with credits. Every
     /// reader of the credential state goes through this rather than the raw
     /// preference, so a warning cannot outlive the window it describes.
     private var creditsWarningApplies: Bool {
-        CreditsReset.warns(
-            exhausted: preferences.apiCreditsExhausted,
-            resetAt: preferences.subscriptionUsage?.resetAt
-        )
+        preferences.transcriptionProvider.reportsCredits
+            && CreditsReset.warns(
+                exhausted: preferences.apiCreditsExhausted,
+                resetAt: preferences.subscriptionUsage?.resetAt
+            )
+    }
+
+    /// Whether the check for the key dictation uses is still running.
+    var isCheckingStoredAPIKey: Bool {
+        isCheckingStoredAPIKey(for: preferences.transcriptionProvider)
+    }
+
+    /// Switches the provider dictation uses, and settles what that changes: the
+    /// credential warning now describes another key.
+    func selectTranscriptionProvider(_ provider: TranscriptionProvider) {
+        guard preferences.transcriptionProvider != provider else { return }
+        preferences.transcriptionProvider = provider
+        refreshCredentialRecovery(force: false)
     }
 
     /// When the account's credits next reset, for the surfaces that say so.
@@ -836,66 +881,66 @@ final class AppCoordinator: ObservableObject {
         if shouldRestartTest { startMicrophoneTest() }
     }
 
-    func validateAndSaveAPIKey(_ value: String) async throws {
+    func validateAndSaveAPIKey(_ value: String, for provider: TranscriptionProvider) async throws {
 #if DEBUG
         if !servicesAllowed {
-            preferences.apiKeyConfigured = true
-            preferences.apiKeyValidity = .valid
-            preferences.subscriptionUsage = nil
-            preferences.apiCreditsExhausted = false
-            subscriptionUsageUnavailable = false
-            subscriptionUsageError = nil
+            preferences.setKeyConfigured(true, for: provider)
+            preferences.setKeyValidity(.valid, for: provider)
+            if provider.reportsCredits { clearSubscriptionUsage() }
             refreshCredentialRecovery(force: false)
             return
         }
 #endif
-        let result = try await scribe.validateAPIKey(value)
-        credentialRevision.advance()
-        storedAPIKeyValidationTask?.cancel()
-        storedAPIKeyValidationTask = nil
-        isCheckingStoredAPIKey = false
-        isRefreshingSubscriptionUsage = false
-        try await keychain.saveAPIKey(value)
-        preferences.apiKeyConfigured = true
-        preferences.apiKeyValidity = .valid
-        preferences.subscriptionUsage = result.subscriptionUsage
-        preferences.apiCreditsExhausted = result.subscriptionUsage?.shouldBlockDictation ?? false
-        subscriptionUsageUnavailable = result.subscriptionUsageUnavailable
-        subscriptionUsageError = result.subscriptionUsageUnavailable
-            ? subscriptionUsageUnavailableMessage(accessDenied: result.subscriptionUsageAccessDenied)
-            : nil
+        let result = try await scribe.validateAPIKey(value, for: provider)
+        advanceCredentialRevision(provider)
+        storedAPIKeyValidationTasks.removeValue(forKey: provider)?.cancel()
+        setCheckingStoredAPIKey(false, for: provider)
+        try await keychain(provider).saveAPIKey(value)
+        preferences.setKeyConfigured(true, for: provider)
+        preferences.setKeyValidity(.valid, for: provider)
+        if provider.reportsCredits {
+            isRefreshingSubscriptionUsage = false
+            preferences.subscriptionUsage = result.subscriptionUsage
+            preferences.apiCreditsExhausted = result.subscriptionUsage?.shouldBlockDictation ?? false
+            subscriptionUsageUnavailable = result.subscriptionUsageUnavailable
+            subscriptionUsageError = result.subscriptionUsageUnavailable
+                ? subscriptionUsageUnavailableMessage(accessDenied: result.subscriptionUsageAccessDenied)
+                : nil
+        }
         refreshCredentialRecovery(force: false)
     }
 
-    /// Removes the stored key, so the missing-credential path can be reached from
-    /// inside the app. Cancels any in-flight validation and advances the revision,
-    /// so one already running cannot land afterwards and mark the key valid again.
-    func removeAPIKey() async throws {
-        credentialRevision.advance()
-        storedAPIKeyValidationTask?.cancel()
-        storedAPIKeyValidationTask = nil
-        isCheckingStoredAPIKey = false
-        isRefreshingSubscriptionUsage = false
+    /// Removes a stored key, so the missing-credential path can be reached from
+    /// inside the app. Cancels any in-flight validation of that key and advances
+    /// its revision, so one already running cannot land afterwards and mark the
+    /// key valid again.
+    func removeAPIKey(for provider: TranscriptionProvider) async throws {
+        advanceCredentialRevision(provider)
+        storedAPIKeyValidationTasks.removeValue(forKey: provider)?.cancel()
+        setCheckingStoredAPIKey(false, for: provider)
+        let stopsDictation = provider == preferences.transcriptionProvider
 #if DEBUG
         if !servicesAllowed {
-            preferences.apiKeyConfigured = false
-            preferences.apiKeyValidity = .unchecked
-            preferences.subscriptionUsage = nil
-            preferences.apiCreditsExhausted = false
-            subscriptionUsageUnavailable = false
-            subscriptionUsageError = nil
-            refreshCredentialRecovery(force: true)
+            preferences.setKeyConfigured(false, for: provider)
+            preferences.setKeyValidity(.unchecked, for: provider)
+            if provider.reportsCredits { clearSubscriptionUsage() }
+            refreshCredentialRecovery(force: stopsDictation)
             return
         }
 #endif
-        try await keychain.deleteAPIKey()
-        preferences.apiKeyConfigured = false
-        preferences.apiKeyValidity = .unchecked
+        try await keychain(provider).deleteAPIKey()
+        preferences.setKeyConfigured(false, for: provider)
+        preferences.setKeyValidity(.unchecked, for: provider)
+        if provider.reportsCredits { clearSubscriptionUsage() }
+        refreshCredentialRecovery(force: stopsDictation)
+    }
+
+    private func clearSubscriptionUsage() {
+        isRefreshingSubscriptionUsage = false
         preferences.subscriptionUsage = nil
         preferences.apiCreditsExhausted = false
         subscriptionUsageUnavailable = false
         subscriptionUsageError = nil
-        refreshCredentialRecovery(force: true)
     }
 
     /// Whether setup can be walked again right now.
@@ -965,11 +1010,12 @@ final class AppCoordinator: ObservableObject {
         validateStoredAPIKey()
     }
 
-    /// Re-reads the Keychain and re-checks the key it finds, so a surface reporting
-    /// on the credential can be sure of it rather than repeating what it was told.
+    /// Re-reads the Keychain and re-checks every key it finds, so a surface
+    /// reporting on a credential can be sure of it rather than repeating what it
+    /// was told.
     ///
-    /// `apiKeyConfigured` and `apiKeyValidity` are preferences, and neither deleting
-    /// the Keychain item nor revoking the key at ElevenLabs touches them, so left
+    /// A key's configured flag and validity are preferences, and neither deleting
+    /// the Keychain item nor revoking the key at the provider touches them, so left
     /// alone the app reports a key it may no longer hold. `validateStoredAPIKeyOnce`
     /// reconciles that at launch but sits behind `startServices`' `servicesEnabled`
     /// guard, so setup has to ask again each time it returns to the step.
@@ -978,34 +1024,39 @@ final class AppCoordinator: ObservableObject {
     func validateStoredAPIKey() {
         guard servicesAllowed else { return }
         checkedStoredAPIKeyThisLaunch = true
-        storedAPIKeyValidationTask?.cancel()
-        let validationRevision = credentialRevision.current
-        isCheckingStoredAPIKey = true
-        storedAPIKeyValidationTask = Task { [weak self] in
+        for provider in TranscriptionProvider.allCases { validateStoredAPIKey(for: provider) }
+    }
+
+    private func validateStoredAPIKey(for provider: TranscriptionProvider) {
+        storedAPIKeyValidationTasks[provider]?.cancel()
+        let validationRevision = credentialRevision(provider)
+        setCheckingStoredAPIKey(true, for: provider)
+        storedAPIKeyValidationTasks[provider] = Task { [weak self] in
             guard let self else { return }
             defer {
                 // Cancellation here means another call replaced this task without
                 // advancing the revision, because nothing about the credential
                 // changed. Without both checks this clears the flag and drops the
                 // handle belonging to the validation now in flight.
-                if !Task.isCancelled, credentialRevision.matches(validationRevision) {
-                    isCheckingStoredAPIKey = false
-                    storedAPIKeyValidationTask = nil
-                    refreshCredentialRecovery(force: true)
+                if !Task.isCancelled, credentialRevisionMatches(provider, validationRevision) {
+                    setCheckingStoredAPIKey(false, for: provider)
+                    storedAPIKeyValidationTasks[provider] = nil
+                    refreshCredentialRecovery(force: provider == preferences.transcriptionProvider)
                 }
             }
             do {
-                guard let apiKey = try await keychain.readAPIKey(), !apiKey.isEmpty else {
-                    guard !Task.isCancelled, credentialRevision.matches(validationRevision) else { return }
-                    preferences.apiKeyConfigured = false
-                    preferences.apiKeyValidity = .unchecked
+                guard let apiKey = try await keychain(provider).readAPIKey(), !apiKey.isEmpty else {
+                    guard !Task.isCancelled, credentialRevisionMatches(provider, validationRevision) else { return }
+                    preferences.setKeyConfigured(false, for: provider)
+                    preferences.setKeyValidity(.unchecked, for: provider)
                     return
                 }
-                guard !Task.isCancelled, credentialRevision.matches(validationRevision) else { return }
-                preferences.apiKeyConfigured = true
-                let result = try await scribe.validateAPIKey(apiKey)
-                guard !Task.isCancelled, credentialRevision.matches(validationRevision) else { return }
-                preferences.apiKeyValidity = .valid
+                guard !Task.isCancelled, credentialRevisionMatches(provider, validationRevision) else { return }
+                preferences.setKeyConfigured(true, for: provider)
+                let result = try await scribe.validateAPIKey(apiKey, for: provider)
+                guard !Task.isCancelled, credentialRevisionMatches(provider, validationRevision) else { return }
+                preferences.setKeyValidity(.valid, for: provider)
+                guard provider.reportsCredits else { return }
                 if let usage = result.subscriptionUsage {
                     preferences.subscriptionUsage = usage
                     preferences.apiCreditsExhausted = usage.shouldBlockDictation
@@ -1020,8 +1071,8 @@ final class AppCoordinator: ObservableObject {
                     ? subscriptionUsageUnavailableMessage(accessDenied: result.subscriptionUsageAccessDenied)
                     : nil
             } catch let error as ScribeError where error.invalidatesAPIKey {
-                guard !Task.isCancelled, credentialRevision.matches(validationRevision) else { return }
-                preferences.apiKeyValidity = .invalid
+                guard !Task.isCancelled, credentialRevisionMatches(provider, validationRevision) else { return }
+                preferences.setKeyValidity(.invalid, for: provider)
             } catch {
                 // Keep the last definitive result when validation cannot reach the service.
             }
@@ -1040,26 +1091,28 @@ final class AppCoordinator: ObservableObject {
     static let runningBuild =
         Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
 
+    /// ElevenLabs' credits, the one balance any provider reports.
     func refreshSubscriptionUsage() async {
         guard !isRefreshingSubscriptionUsage else { return }
-        guard let apiKey = try? await keychain.readAPIKey(), !apiKey.isEmpty else { return }
-        let refreshRevision = credentialRevision.current
+        let provider = TranscriptionProvider.elevenLabs
+        guard let apiKey = try? await keychain(provider).readAPIKey(), !apiKey.isEmpty else { return }
+        let refreshRevision = credentialRevision(provider)
         isRefreshingSubscriptionUsage = true
         defer {
-            if credentialRevision.matches(refreshRevision) {
+            if credentialRevisionMatches(provider, refreshRevision) {
                 isRefreshingSubscriptionUsage = false
             }
         }
         do {
             let usage = try await scribe.fetchSubscriptionUsage(apiKey)
-            guard !Task.isCancelled, credentialRevision.matches(refreshRevision) else { return }
+            guard !Task.isCancelled, credentialRevisionMatches(provider, refreshRevision) else { return }
             preferences.subscriptionUsage = usage
             preferences.apiCreditsExhausted = usage.shouldBlockDictation
             subscriptionUsageUnavailable = false
             subscriptionUsageError = nil
             refreshCredentialRecovery(force: false)
         } catch let error as ScribeError where error.invalidatesAPIKey {
-            guard !Task.isCancelled, credentialRevision.matches(refreshRevision) else { return }
+            guard !Task.isCancelled, credentialRevisionMatches(provider, refreshRevision) else { return }
             // Subscription access has a separate optional scope. A rejection here
             // does not invalidate Speech-to-Text access that was already verified.
             preferences.apiCreditsExhausted = false
@@ -1067,7 +1120,7 @@ final class AppCoordinator: ObservableObject {
             subscriptionUsageError = subscriptionUsageUnavailableMessage(accessDenied: true)
             refreshCredentialRecovery(force: false)
         } catch {
-            guard !Task.isCancelled, credentialRevision.matches(refreshRevision) else { return }
+            guard !Task.isCancelled, credentialRevisionMatches(provider, refreshRevision) else { return }
             subscriptionUsageUnavailable = true
             subscriptionUsageError = "Credit usage is temporarily unavailable. Try refreshing again."
         }
@@ -1089,9 +1142,11 @@ final class AppCoordinator: ObservableObject {
         let current = credentialReadiness
         lastObservedCredentialReadiness = current
 
+        let provider = preferences.transcriptionProvider
         let resolvedPhase = phase.resolvingCredentialBlock(
-            apiKeyConfigured: preferences.apiKeyConfigured,
-            apiKeyValidity: preferences.apiKeyValidity,
+            provider: provider,
+            apiKeyConfigured: preferences.keyConfigured(provider),
+            apiKeyValidity: preferences.keyValidity(provider),
             apiCreditsExhausted: creditsWarningApplies
         )
         if resolvedPhase != phase {
@@ -1569,7 +1624,7 @@ final class AppCoordinator: ObservableObject {
 
     func presentInvalidAPIKeyPillForUITesting() {
         guard !servicesAllowed else { return }
-        setPhase(.credentialsUnusable(.invalidAPIKey))
+        setPhase(.credentialsUnusable(.invalidAPIKey(preferences.transcriptionProvider)))
     }
 
 #if DEBUG
@@ -1658,7 +1713,8 @@ final class AppCoordinator: ObservableObject {
         // Do not: await this, or move it ahead of the pill. It is a network
         // round trip, and nothing the press waits through may be one.
         if reachability.hasNetworkRoute {
-            Task { [scribe] in await scribe.prepareConnection() }
+            let provider = preferences.transcriptionProvider
+            Task { [scribe] in await scribe.prepareConnection(to: provider) }
         }
         // Told at the press, not at the open. The tap machine reports another key
         // being typed only while it is in held mode, so a mode arriving with the
@@ -1954,10 +2010,14 @@ final class AppCoordinator: ObservableObject {
             return
         }
         do {
-            guard let apiKey = try await keychain.readAPIKey(), !apiKey.isEmpty else { throw ScribeError.authentication }
+            let model = preferences.transcriptionModel
+            guard let apiKey = try await keychain(model.provider).readAPIKey(), !apiKey.isEmpty else {
+                throw ScribeError.authentication(model.provider)
+            }
             let request = ScribeRequest(
                 audioURL: recording.url,
                 apiKey: apiKey,
+                model: model,
                 languageCode: preferences.languageCode,
                 noVerbatim: preferences.noVerbatim,
                 keyterms: preferences.keyterms,
@@ -2051,8 +2111,10 @@ final class AppCoordinator: ObservableObject {
                 try modelContext.save()
                 setPhase(.transcriptCopied)
             }
-            preferences.apiCreditsExhausted = false
-            Task { [weak self] in await self?.refreshSubscriptionUsage() }
+            if model.provider.reportsCredits {
+                preferences.apiCreditsExhausted = false
+                Task { [weak self] in await self?.refreshSubscriptionUsage() }
+            }
         } catch {
             // Canceled and then failed. Same rule as a canceled success: write
             // it down, say nothing. The row keeps its audio, so Recover — or
@@ -2094,7 +2156,7 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    /// ElevenLabs returned a transcript with no words in it. The dictation is
+    /// The provider returned a transcript with no words in it. The dictation is
     /// discarded, since an empty history row would be noise, but not silently: a
     /// dead or wrongly selected input is the likeliest cause and the user needs to
     /// be able to tell "no words" from "nothing happened".
@@ -2357,7 +2419,7 @@ final class AppCoordinator: ObservableObject {
     }
 
     /// Escape during transcription. The request already sent is left alone —
-    /// ElevenLabs bills it whether or not the answer is read — but no further
+    /// the provider bills it whether or not the answer is read — but no further
     /// attempt is made, and whatever comes back is parked rather than delivered.
     private func cancelTranscriptionInFlight() {
         // A live run is required, not merely a pill that says there is one.

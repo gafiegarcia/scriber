@@ -4,6 +4,17 @@ This file records intentionally identified Scriber releases and prerelease snaps
 
 ## Unreleased
 
+### Added
+
+- **Dictate through Groq.** Scriber can now send your dictations to Groq, which runs OpenAI's Whisper, as well as to ElevenLabs. Setup asks which one you want, and describes both: ElevenLabs is the more accurate of the two and removes filler words, but trains on your recordings unless you switch that off; Whisper on Groq is slightly less accurate, never trains on your recordings, and can be set to keep none of them. Groq offers two models — **Whisper Large v3**, the more accurate, and **Whisper Large v3 Turbo**, faster and cheaper. Add a key for each under the new **Providers** tab in Settings, and switch between them with **Provider** on the Dictation tab. Keyterms, filler-word removal and the credits row stay ElevenLabs-only.
+- **Turning off Groq's data retention.** Choosing Groq in setup walks you to Groq's **Zero Data Retention** switch, and the Providers tab links to it.
+
+### Changed
+
+- **Settings' ElevenLabs tab is now Providers**, holding both keys.
+- **The Accessibility permission goes by its macOS 27 name.** macOS 27 calls it **Device Control and Data Access**, and Scriber now does too, so its buttons match what System Settings shows. On macOS 26 it is still **Accessibility**.
+- **New titles for setup's privacy step:** "Your voice, not their training data" with ElevenLabs, "Tell Groq to forget everything" with Groq.
+
 ## 0.11.0 (build 410) — 2026-12-15
 
 A redesigned menu bar menu, with your recent dictations, your ElevenLabs credits and a way to start dictating without the shortcut. Updates you ask for now show their progress in the pill. Long dictations no longer time out while uploading, and recordings are half the size.

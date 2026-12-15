@@ -488,9 +488,12 @@ struct MenuBarContent: View {
     }
 
     /// Hidden for a key that cannot read its usage: a row that can only say
-    /// "unknown" is not worth a line in a menu.
+    /// "unknown" is not worth a line in a menu. Hidden too while dictation goes
+    /// to Groq, which has no balance — ElevenLabs' credits would describe a
+    /// provider nothing is spending.
     @ViewBuilder private var credits: some View {
-        if let percentage = runtime.preferences.subscriptionUsage?.remainingPercentage {
+        if runtime.preferences.transcriptionProvider.reportsCredits,
+           let percentage = runtime.preferences.subscriptionUsage?.remainingPercentage {
             Divider()
             Button("ElevenLabs credits: \(percentage)% left") { openMain(destination: .usage) }
         }

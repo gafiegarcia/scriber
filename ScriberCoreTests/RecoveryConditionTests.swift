@@ -15,7 +15,7 @@ struct RecoveryConditionTests {
             onboardingDismissed: false,
             servicesEnabled: false,
             permission: blockedPermissions,
-            credential: .missingAPIKey
+            credential: .missingAPIKey(.elevenLabs)
         )
         let only = try #require(conditions.first)
         #expect(conditions.count == 1)
@@ -30,7 +30,7 @@ struct RecoveryConditionTests {
             onboardingDismissed: false,
             servicesEnabled: false,
             permission: blockedPermissions,
-            credential: .missingAPIKey
+            credential: .missingAPIKey(.elevenLabs)
         )
         #expect(!conditions.contains { $0.kind == .permissions })
         #expect(!conditions.contains { $0.kind == .apiKey })
@@ -46,7 +46,7 @@ struct RecoveryConditionTests {
             onboardingDismissed: false,
             servicesEnabled: false,
             permission: blockedPermissions,
-            credential: .missingAPIKey
+            credential: .missingAPIKey(.elevenLabs)
         )
         let working = RecoveryConditions.current(
             onboardingDismissed: false,
@@ -80,7 +80,7 @@ struct RecoveryConditionTests {
             onboardingDismissed: true,
             servicesEnabled: true,
             permission: blockedPermissions,
-            credential: .missingAPIKey
+            credential: .missingAPIKey(.elevenLabs)
         )
         #expect(conditions.count == 2)
         #expect(conditions.map(\.kind) == [.permissions, .apiKey])
@@ -92,10 +92,10 @@ struct RecoveryConditionTests {
             onboardingDismissed: true,
             servicesEnabled: true,
             permission: PermissionReadiness(missingPermissions: []),
-            credential: .invalidAPIKey
+            credential: .invalidAPIKey(.elevenLabs)
         )
         #expect(conditions.map(\.kind) == [.apiKey])
-        #expect(conditions[0].title == CredentialReadiness.invalidAPIKey.title)
+        #expect(conditions[0].title == CredentialReadiness.invalidAPIKey(.elevenLabs).title)
         #expect(conditions[0].actionTitle == "Update Key")
     }
 
@@ -153,7 +153,7 @@ struct RecoveryConditionTests {
             onboardingDismissed: true,
             servicesEnabled: true,
             permission: blockedPermissions,
-            credential: .missingAPIKey
+            credential: .missingAPIKey(.elevenLabs)
         )
         #expect(conditions[0].accessibilityIdentifier == "permission-recovery-banner")
         #expect(conditions[1].accessibilityIdentifier == "credential-recovery-banner")

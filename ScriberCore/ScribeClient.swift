@@ -11,20 +11,55 @@ public struct ScribeResult: Decodable, Sendable {
         case languageCode = "language_code"
         case languageProbability = "language_probability"
     }
+
+    public init(text: String, languageCode: String?, languageProbability: Double?) {
+        self.text = text
+        self.languageCode = languageCode
+        self.languageProbability = languageProbability
+    }
+}
+
+/// Groq's `verbose_json` transcription. `language` is the only reason to ask for
+/// the verbose form, and it arrives as a name — "english" — where ElevenLabs
+/// sends a code, so it is turned into one before it reaches history.
+struct GroqTranscription: Decodable {
+    let text: String
+    let language: String?
+
+    var result: ScribeResult {
+        ScribeResult(text: text, languageCode: language.flatMap(Self.languageCode), languageProbability: nil)
+    }
+
+    /// An ISO 639-1 code for a language Whisper names in English, or the value
+    /// itself when it already is one. Nil for a name nothing here recognises.
+    static func languageCode(_ value: String) -> String? {
+        let name = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !name.isEmpty else { return nil }
+        if name.count == 2, Locale.LanguageCode(name).isISOLanguage { return name }
+        let english = Locale(identifier: "en")
+        return Locale.LanguageCode.isoLanguageCodes.first { code in
+            code.identifier.count == 2
+                && english.localizedString(forLanguageCode: code.identifier)?.lowercased() == name
+        }?.identifier
+    }
 }
 
 public struct ScribeRequest: Sendable {
     public let audioURL: URL
     public let apiKey: String
+    public let model: TranscriptionModel
     public let languageCode: String
     public let noVerbatim: Bool
     public let keyterms: [String]
     /// The recording's length in seconds, which sets how long transcribing it may take.
     public let audioDuration: TimeInterval
 
+    public var provider: TranscriptionProvider { model.provider }
+
     public init(
         audioURL: URL,
         apiKey: String,
+        model: TranscriptionModel,
         languageCode: String,
         noVerbatim: Bool,
         keyterms: [String],
@@ -32,6 +67,7 @@ public struct ScribeRequest: Sendable {
     ) {
         self.audioURL = audioURL
         self.apiKey = apiKey
+        self.model = model
         self.languageCode = languageCode
         self.noVerbatim = noVerbatim
         self.keyterms = keyterms
@@ -149,12 +185,14 @@ public struct APIKeyValidationResult: Sendable {
 
 public enum ScribeError: LocalizedError, Sendable {
     case invalidKeyterm(String)
-    case authentication
+    case authentication(TranscriptionProvider)
     case authorization(String)
+    /// ElevenLabs only. Groq bills a paid plan afterwards and holds no balance
+    /// to run out of.
     case insufficientCredits
     case invalidRequest(String)
-    case rateLimited
-    case serviceUnavailable
+    case rateLimited(TranscriptionProvider)
+    case serviceUnavailable(TranscriptionProvider)
     case http(Int, String)
     case network(String)
     case timedOut
@@ -167,24 +205,25 @@ public enum ScribeError: LocalizedError, Sendable {
     /// unavailable." wanted 485; the longest that fits is "ElevenLabs rate limit
     /// exceeded" at 448. Length in characters does not predict this — measure a
     /// new caption by adding it to `PillFitAudit`'s samples for a run of
-    /// `./scripts/smoke.sh`, which reports the width its row needs.
+    /// `./scripts/smoke.sh`, which reports the width its row needs. "ElevenLabs"
+    /// is the longer provider name, so a caption that fits with it fits with Groq.
     ///
-    /// Only Scriber's own fixed text needs measuring. Anything carrying
-    /// ElevenLabs' words truncates by design, and the three cases the credentials
-    /// pill takes — `authentication`, `authorization`, `insufficientCredits` —
-    /// draw no caption at all.
+    /// Only Scriber's own fixed text needs measuring. Anything carrying a
+    /// provider's own words truncates by design, and the three cases the
+    /// credentials pill takes — `authentication`, `authorization`,
+    /// `insufficientCredits` — draw no caption at all.
     public var errorDescription: String? {
         switch self {
         case .invalidKeyterm(let term): "Invalid keyterm: \(term)"
-        case .authentication: "ElevenLabs rejected this API key. Check that it is correct and enabled."
+        case .authentication(let provider): "\(provider.displayName) rejected this API key. Check that it is correct and enabled."
         case .authorization(let message): message
         // A history row says why the dictation failed and stops there. What to do
         // about it is the pill's and the window banner's job, and neither of them
         // is read from a row weeks later.
         case .insufficientCredits: "No ElevenLabs credits left"
         case .invalidRequest(let message): message
-        case .rateLimited: "ElevenLabs rate limit exceeded"
-        case .serviceUnavailable: "ElevenLabs is unavailable"
+        case .rateLimited(let provider): "\(provider.displayName) rate limit exceeded"
+        case .serviceUnavailable(let provider): "\(provider.displayName) is unavailable"
         case .http(_, let message): message
         case .network(let message): message
         case .timedOut: "Connection timed out"
@@ -287,7 +326,7 @@ public struct ScribeClient: Sendable {
     /// Opens the HTTP/2 connection the coming upload will use, so the handshake
     /// is over before the user stops talking. Sends no key and spends nothing:
     /// the request is refused, and the connection it opened is the point.
-    public func prepareConnection() async {
+    public func prepareConnection(to provider: TranscriptionProvider) async {
         let session = Self.makeTranscriptionSession()
         let superseded = Self.warmSession.withLock { warm in
             let previous = warm?.session
@@ -295,7 +334,7 @@ public struct ScribeClient: Sendable {
             return previous
         }
         superseded?.invalidateAndCancel()
-        var request = URLRequest(url: endpoint, timeoutInterval: 10)
+        var request = URLRequest(url: Self.transcriptionEndpoint(for: provider), timeoutInterval: 10)
         request.httpMethod = "HEAD"
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         _ = try? await session.data(for: request)
@@ -314,7 +353,7 @@ public struct ScribeClient: Sendable {
     }
 
     /// A recording longer than this is not sent again by itself after a
-    /// timeout. ElevenLabs bills a request it finished whether or not the
+    /// timeout. A provider bills a request it finished whether or not the
     /// answer was waited for, so each repeat of a long one is a full charge.
     static let automaticRetryLimit: TimeInterval = 60
 
@@ -343,11 +382,22 @@ public struct ScribeClient: Sendable {
 
     static let log = Logger(subsystem: "com.gafiegarcia.scriber", category: "dictation")
 
-    private let endpoint = URL(string: "https://api.elevenlabs.io/v1/speech-to-text")!
+    private static let elevenLabsEndpoint = URL(string: "https://api.elevenlabs.io/v1/speech-to-text")!
     private let subscriptionEndpoint = URL(string: "https://api.elevenlabs.io/v1/user/subscription")!
     private let validationEndpoint = URL(
         string: "https://api.elevenlabs.io/v1/speech-to-text/transcripts/00000000-0000-0000-0000-000000000000"
     )!
+    private static let groqEndpoint = URL(string: "https://api.groq.com/openai/v1/audio/transcriptions")!
+    /// Lists the models the key can use. Reading it authenticates the key and
+    /// transcribes nothing.
+    private let groqValidationEndpoint = URL(string: "https://api.groq.com/openai/v1/models")!
+
+    private static func transcriptionEndpoint(for provider: TranscriptionProvider) -> URL {
+        switch provider {
+        case .elevenLabs: elevenLabsEndpoint
+        case .groq: groqEndpoint
+        }
+    }
 
     public init() {}
 
@@ -384,10 +434,48 @@ public struct ScribeClient: Sendable {
         }
     }
 
-    public func validateAPIKey(_ apiKey: String) async throws -> APIKeyValidationResult {
+    public func validateAPIKey(_ apiKey: String, for provider: TranscriptionProvider) async throws -> APIKeyValidationResult {
         let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw ScribeError.authentication }
+        guard !trimmed.isEmpty else { throw ScribeError.authentication(provider) }
+        switch provider {
+        case .elevenLabs: return try await validateElevenLabsKey(trimmed)
+        case .groq: return try await validateGroqKey(trimmed)
+        }
+    }
 
+    private func validateGroqKey(_ key: String) async throws -> APIKeyValidationResult {
+        var request = URLRequest(url: groqValidationEndpoint, timeoutInterval: 20)
+        request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+
+        let data: Data
+        let response: URLResponse
+        do { (data, response) = try await Self.session.data(for: request) }
+        catch { throw Self.networkError(error, provider: .groq) }
+        guard let http = response as? HTTPURLResponse else { throw ScribeError.serviceUnavailable(.groq) }
+        if let error = Self.groqKeyValidationError(statusCode: http.statusCode, data: data) { throw error }
+        return APIKeyValidationResult(
+            subscriptionUsage: nil,
+            subscriptionUsageUnavailable: false,
+            subscriptionUsageAccessDenied: false
+        )
+    }
+
+    static func groqKeyValidationError(statusCode: Int, data: Data) -> ScribeError? {
+        switch statusCode {
+        case 200..<300: nil
+        case 401: .authentication(.groq)
+        case 403: .authorization(
+            "Groq denied this key’s access. Check that its organization can use the API."
+        )
+        case 429: .rateLimited(.groq)
+        case 498, 500...599: .serviceUnavailable(.groq)
+        default: .http(statusCode, errorMessage(data: data) ?? "API-key check failed (\(statusCode)).")
+        }
+    }
+
+    private func validateElevenLabsKey(_ trimmed: String) async throws -> APIKeyValidationResult {
         let subscriptionUsage: ElevenLabsSubscriptionUsage?
         let subscriptionUsageAccessDenied: Bool
         do {
@@ -413,8 +501,8 @@ public struct ScribeClient: Sendable {
         let data: Data
         let response: URLResponse
         do { (data, response) = try await Self.session.data(for: request) }
-        catch { throw Self.networkError(error) }
-        guard let http = response as? HTTPURLResponse else { throw ScribeError.serviceUnavailable }
+        catch { throw Self.networkError(error, provider: .elevenLabs) }
+        guard let http = response as? HTTPURLResponse else { throw ScribeError.serviceUnavailable(.elevenLabs) }
         if let error = Self.apiKeyValidationError(statusCode: http.statusCode, data: data) { throw error }
         return APIKeyValidationResult(
             subscriptionUsage: subscriptionUsage,
@@ -425,7 +513,7 @@ public struct ScribeClient: Sendable {
 
     public func fetchSubscriptionUsage(_ apiKey: String) async throws -> ElevenLabsSubscriptionUsage {
         let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw ScribeError.authentication }
+        guard !trimmed.isEmpty else { throw ScribeError.authentication(.elevenLabs) }
         var request = URLRequest(url: subscriptionEndpoint, timeoutInterval: 20)
         request.httpMethod = "GET"
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -434,8 +522,8 @@ public struct ScribeClient: Sendable {
         let data: Data
         let response: URLResponse
         do { (data, response) = try await Self.session.data(for: request) }
-        catch { throw Self.networkError(error) }
-        guard let http = response as? HTTPURLResponse else { throw ScribeError.serviceUnavailable }
+        catch { throw Self.networkError(error, provider: .elevenLabs) }
+        guard let http = response as? HTTPURLResponse else { throw ScribeError.serviceUnavailable(.elevenLabs) }
         guard (200..<300).contains(http.statusCode) else {
             throw Self.responseError(statusCode: http.statusCode, data: data, fallback: "Could not load credit usage")
         }
@@ -453,15 +541,15 @@ public struct ScribeClient: Sendable {
         if Self.exhaustsCredits(statusCode: statusCode, data: data) { return nil }
         switch statusCode {
         case 401:
-            return .authentication
+            return .authentication(.elevenLabs)
         case 403:
             return .authorization(
                 "ElevenLabs denied this key’s access. Check its endpoint scope and IP allowlist."
             )
         case 429:
-            return .rateLimited
+            return .rateLimited(.elevenLabs)
         case 500...599:
-            return .serviceUnavailable
+            return .serviceUnavailable(.elevenLabs)
         default:
             let message = Self.errorMessage(data: data) ?? "API-key check failed (\(statusCode))."
             return .http(statusCode, message)
@@ -482,7 +570,7 @@ public struct ScribeClient: Sendable {
         // keyterms, so transcription holds a list only to Scribe's own limits.
         // Holding it to `keytermLimit` would fail every dictation of anyone who
         // saved more. The live code can no longer produce such a list.
-        let keyterms = try Self.validateKeyterms(input.keyterms)
+        let keyterms = input.provider.acceptsKeyterms ? try Self.validateKeyterms(input.keyterms) : []
         let delays: [TimeInterval] = [3, 5]
         var lastError: Error?
         let started = ContinuousClock().now
@@ -498,7 +586,9 @@ public struct ScribeClient: Sendable {
                 throw ScribeError.timedOut
             }
             await onAttempt(attempt, nil)
-            Self.log.notice("transcribe attempt run=\(run, privacy: .public) n=\(attempt, privacy: .public)")
+            Self.log.notice(
+                "transcribe attempt run=\(run, privacy: .public) n=\(attempt, privacy: .public) model=\(input.model.rawValue, privacy: .public)"
+            )
             do {
                 let result = try await Self.withDeadline(deadline) {
                     try await perform(input, keyterms: keyterms, run: run, attempt: attempt)
@@ -528,7 +618,7 @@ public struct ScribeClient: Sendable {
                 guard await waitBeforeRetry(delay, permitsRetry: permitsRetry) else { break }
             }
         }
-        throw lastError ?? ScribeError.serviceUnavailable
+        throw lastError ?? ScribeError.serviceUnavailable(input.provider)
     }
 
     /// Names the failure without quoting it. Messages can carry an endpoint or a
@@ -583,13 +673,22 @@ public struct ScribeClient: Sendable {
             append("\(value)\r\n")
         }
 
-        field("model_id", "scribe_v3")
-        field("timestamps_granularity", "none")
-        field("diarize", "false")
-        field("tag_audio_events", "false")
-        field("no_verbatim", input.noVerbatim ? "true" : "false")
-        if input.languageCode != "auto" { field("language_code", input.languageCode) }
-        for term in keyterms { field("keyterms", term) }
+        let provider = input.provider
+        switch provider {
+        case .elevenLabs:
+            field("model_id", input.model.rawValue)
+            field("timestamps_granularity", "none")
+            field("diarize", "false")
+            field("tag_audio_events", "false")
+            field("no_verbatim", input.noVerbatim ? "true" : "false")
+            if input.languageCode != "auto" { field("language_code", input.languageCode) }
+            for term in keyterms { field("keyterms", term) }
+        case .groq:
+            field("model", input.model.rawValue)
+            field("response_format", "verbose_json")
+            field("temperature", "0")
+            if input.languageCode != "auto" { field("language", input.languageCode) }
+        }
         append("--\(boundary)\r\n")
         append("Content-Disposition: form-data; name=\"file\"; filename=\"dictation.m4a\"\r\n")
         append("Content-Type: audio/mp4\r\n\r\n")
@@ -597,11 +696,14 @@ public struct ScribeClient: Sendable {
         append("\r\n--\(boundary)--\r\n")
 
         var request = URLRequest(
-            url: endpoint,
+            url: Self.transcriptionEndpoint(for: provider),
             timeoutInterval: Self.transcriptionIdleTimeout(forAudioDuration: input.audioDuration)
         )
         request.httpMethod = "POST"
-        request.setValue(input.apiKey, forHTTPHeaderField: "xi-api-key")
+        switch provider {
+        case .elevenLabs: request.setValue(input.apiKey, forHTTPHeaderField: "xi-api-key")
+        case .groq: request.setValue("Bearer \(input.apiKey)", forHTTPHeaderField: "Authorization")
+        }
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
 
@@ -611,30 +713,60 @@ public struct ScribeClient: Sendable {
         defer { session.finishTasksAndInvalidate() }
         let timing = TranscriptionTimingLog(run: run, attempt: attempt, audioDuration: input.audioDuration, warm: warm)
         do { (data, response) = try await session.data(for: request, delegate: timing) }
-        catch { throw Self.networkError(error) }
-        guard let http = response as? HTTPURLResponse else { throw ScribeError.serviceUnavailable }
+        catch { throw Self.networkError(error, provider: provider) }
+        guard let http = response as? HTTPURLResponse else { throw ScribeError.serviceUnavailable(provider) }
         guard (200..<300).contains(http.statusCode) else {
             let message = Self.errorMessage(data: data) ?? "Transcription failed (\(http.statusCode))."
             Self.log.notice(
                 "transcribe refused status=\(http.statusCode, privacy: .public) marker=\(Self.errorMarker(data: data) ?? "none", privacy: .public)"
             )
-            if Self.exhaustsCredits(statusCode: http.statusCode, data: data) {
-                throw ScribeError.insufficientCredits
+            throw Self.transcriptionError(provider: provider, statusCode: http.statusCode, data: data, message: message)
+        }
+        switch provider {
+        case .elevenLabs: return try Self.decodeResponse(data)
+        case .groq: return try Self.decodeGroqResponse(data)
+        }
+    }
+
+    /// Groq bills a paid plan after the fact and keeps no balance, so nothing it
+    /// sends means out of credits: a paid plan's spend limit is refused as a 400
+    /// carrying Groq's own sentence, which says so. Its 498 is the flex tier out
+    /// of capacity — busy, not refused.
+    static func transcriptionError(
+        provider: TranscriptionProvider,
+        statusCode: Int,
+        data: Data,
+        message: String
+    ) -> ScribeError {
+        switch provider {
+        case .elevenLabs:
+            if exhaustsCredits(statusCode: statusCode, data: data) { return .insufficientCredits }
+            return switch statusCode {
+            case 401, 403: .authentication(.elevenLabs)
+            case 402: .insufficientCredits
+            case 400, 413: .invalidRequest(message)
+            case 429: .rateLimited(.elevenLabs)
+            case 500...599: .serviceUnavailable(.elevenLabs)
+            default: .http(statusCode, message)
             }
-            switch http.statusCode {
-            case 401, 403: throw ScribeError.authentication
-            case 402: throw ScribeError.insufficientCredits
-            case 400, 413: throw ScribeError.invalidRequest(message)
-            case 429: throw ScribeError.rateLimited
-            case 500...599: throw ScribeError.serviceUnavailable
-            default: throw ScribeError.http(http.statusCode, message)
+        case .groq:
+            return switch statusCode {
+            case 401: .authentication(.groq)
+            case 403: .authorization(message)
+            case 400, 413, 422: .invalidRequest(message)
+            case 429: .rateLimited(.groq)
+            case 498, 500...599: .serviceUnavailable(.groq)
+            default: .http(statusCode, message)
             }
         }
-        return try Self.decodeResponse(data)
     }
 
     static func decodeResponse(_ data: Data) throws -> ScribeResult {
         try JSONDecoder().decode(ScribeResult.self, from: data)
+    }
+
+    static func decodeGroqResponse(_ data: Data) throws -> ScribeResult {
+        try JSONDecoder().decode(GroqTranscription.self, from: data).result
     }
 
     static func decodeSubscriptionUsage(_ data: Data) throws -> ElevenLabsSubscriptionUsage {
@@ -644,8 +776,9 @@ public struct ScribeClient: Sendable {
     /// Says what happened in Scriber's voice. The old text appended Apple's
     /// sentence to one that already said the same thing, and it claimed the user
     /// was offline for a Wi-Fi that routes but never answers.
-    static func networkError(_ error: Error) -> ScribeError {
-        guard let error = error as? URLError else { return .network("Could not reach ElevenLabs") }
+    static func networkError(_ error: Error, provider: TranscriptionProvider) -> ScribeError {
+        let unreachable = ScribeError.network("Could not reach \(provider.displayName)")
+        guard let error = error as? URLError else { return unreachable }
         return switch error.code {
         // Do not: let this drift from the pre-flight refusal in
         // `transcribeCurrentRecord` (`AppCoordinator.swift`), which writes the
@@ -655,7 +788,7 @@ public struct ScribeClient: Sendable {
         case .notConnectedToInternet: .network("No internet connection")
         case .networkConnectionLost: .network("The connection was lost")
         case .timedOut: .timedOut
-        default: .network("Could not reach ElevenLabs")
+        default: unreachable
         }
     }
 
@@ -665,12 +798,18 @@ public struct ScribeClient: Sendable {
     }
 
     /// The machine-readable code in an error body, which ElevenLabs carries as
-    /// `detail.code` and, on older responses, `detail.status`. A short code word,
-    /// never the server's prose, so it is safe to log.
+    /// `detail.code` and, on older responses, `detail.status`, and Groq as
+    /// `error.code` or `error.type`. A short code word, never the server's prose,
+    /// so it is safe to log.
     static func errorMarker(data: Data) -> String? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let detail = object["detail"] as? [String: Any] else { return nil }
-        return detail["code"] as? String ?? detail["status"] as? String
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let detail = object["detail"] as? [String: Any] {
+            return detail["code"] as? String ?? detail["status"] as? String
+        }
+        if let error = object["error"] as? [String: Any] {
+            return error["code"] as? String ?? error["type"] as? String
+        }
+        return nil
     }
 
     /// Platform: an exhausted quota comes back as 401, not the 402 ElevenLabs'
@@ -685,29 +824,32 @@ public struct ScribeClient: Sendable {
         return message.contains("quota") || message.contains("credits remaining")
     }
 
+    /// The provider's own sentence: ElevenLabs' under `detail`, Groq's under
+    /// `error.message`.
     static func errorMessage(data: Data) -> String? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         if let detail = object["detail"] as? String { return detail }
         if let detail = object["detail"] as? [String: Any], let message = detail["message"] as? String { return message }
+        if let error = object["error"] as? [String: Any], let message = error["message"] as? String { return message }
         return object["message"] as? String ?? object["error"] as? String
     }
 
     private static func responseError(statusCode: Int, data: Data, fallback: String) -> ScribeError {
         switch statusCode {
-        case 401: .authentication
+        case 401: .authentication(.elevenLabs)
         case 402: .insufficientCredits
         case 403: .authorization(
             Self.errorMessage(data: data) ?? "ElevenLabs denied access to this account information."
         )
-        case 429: .rateLimited
-        case 500...599: .serviceUnavailable
+        case 429: .rateLimited(.elevenLabs)
+        case 500...599: .serviceUnavailable(.elevenLabs)
         default: .http(statusCode, Self.errorMessage(data: data) ?? "\(fallback) (\(statusCode)).")
         }
     }
 }
 
 /// Logs where one transcription request spent its time — connecting, uploading
-/// the recording, and waiting for ElevenLabs to answer — so a slow dictation
+/// the recording, and waiting for the provider to answer — so a slow dictation
 /// says whether the network or the service was slow.
 private final class TranscriptionTimingLog: NSObject, URLSessionTaskDelegate, Sendable {
     let run: Int

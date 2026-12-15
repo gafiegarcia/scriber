@@ -90,7 +90,7 @@ struct ShortcutMatcherTests {
         #expect(AppPhase.canceledTranscript.acceptsRecordingStart)
         #expect(AppPhase.dictationCopied(text: "hi", message: "No target").acceptsRecordingStart)
         #expect(AppPhase.permissionsRequired([.microphone]).acceptsRecordingStart)
-        #expect(AppPhase.credentialsUnusable(.missingAPIKey).acceptsRecordingStart)
+        #expect(AppPhase.credentialsUnusable(.missingAPIKey(.elevenLabs)).acceptsRecordingStart)
         #expect(AppPhase.transcriptCopied.acceptsRecordingStart)
         #expect(AppPhase.transcriptionFailed("Timed out").acceptsRecordingStart)
         #expect(!AppPhase.recording(mode: .held, elapsed: 0, untilLimit: RecordingLimit.maximumDuration, level: -80).acceptsRecordingStart)
@@ -191,7 +191,9 @@ struct PermissionReadinessTests {
 
         #expect(readiness.missingPermissions == [.microphone, .accessibility])
         #expect(!readiness.isReady)
-        #expect(readiness.recoveryMessage.contains("Microphone and Accessibility"))
+        #expect(readiness.recoveryMessage.contains(
+            "Microphone, then \(ScriberPermission.accessibilityPaneName)"
+        ))
     }
 
     @Test("Becomes ready only when both permissions are granted")
@@ -500,7 +502,7 @@ private let everyPhase: [AppPhase] = [
     .inputDisconnected,
     .dictationCopied(text: "hi", message: "No target"),
     .permissionsRequired([.microphone, .accessibility]),
-    .credentialsUnusable(.missingAPIKey),
+    .credentialsUnusable(.missingAPIKey(.elevenLabs)),
     .transcriptionFailed("Offline"),
     .dictationFailed("Cannot Record"),
     .noSpeechDetected,
@@ -523,7 +525,7 @@ struct PillToneTests {
     func warning() {
         let warning: [AppPhase] = [
             .permissionsRequired([.accessibility]),
-            .credentialsUnusable(.missingAPIKey),
+            .credentialsUnusable(.missingAPIKey(.elevenLabs)),
             .transcriptionFailed("Offline"),
             .noSpeechDetected,
             .noAudioSignal,
@@ -690,11 +692,11 @@ struct ScribeValidationTests {
 
     @Test("Classifies retryable failures")
     func retryability() {
-        #expect(ScribeError.rateLimited.retryable)
-        #expect(ScribeError.serviceUnavailable.retryable)
+        #expect(ScribeError.rateLimited(.elevenLabs).retryable)
+        #expect(ScribeError.serviceUnavailable(.groq).retryable)
         #expect(ScribeError.network("offline").retryable)
-        #expect(!ScribeError.authentication.retryable)
-        #expect(ScribeError.authentication.invalidatesAPIKey)
+        #expect(!ScribeError.authentication(.elevenLabs).retryable)
+        #expect(ScribeError.authentication(.groq).invalidatesAPIKey)
         #expect(ScribeError.authorization("restricted").invalidatesAPIKey)
         #expect(!ScribeError.network("offline").invalidatesAPIKey)
         #expect(!ScribeError.insufficientCredits.invalidatesAPIKey)
@@ -914,12 +916,14 @@ struct CredentialStateTests {
 
     @Test("Clears credential pills only after the replacement is configured and valid")
     func resolvesCredentialPills() {
-        #expect(AppPhase.credentialsUnusable(.invalidAPIKey).resolvingCredentialBlock(
+        #expect(AppPhase.credentialsUnusable(.invalidAPIKey(.elevenLabs)).resolvingCredentialBlock(
+            provider: .elevenLabs,
             apiKeyConfigured: true,
             apiKeyValidity: .valid,
             apiCreditsExhausted: false
         ) == .idle)
         #expect(AppPhase.credentialsUnusable(.creditsExhausted).resolvingCredentialBlock(
+            provider: .elevenLabs,
             apiKeyConfigured: true,
             apiKeyValidity: .valid,
             apiCreditsExhausted: false
@@ -928,16 +932,18 @@ struct CredentialStateTests {
 
     @Test("Restates a credential block whose reason changed")
     func restatesChangedCredentialBlock() {
-        #expect(AppPhase.credentialsUnusable(.invalidAPIKey).resolvingCredentialBlock(
+        #expect(AppPhase.credentialsUnusable(.invalidAPIKey(.elevenLabs)).resolvingCredentialBlock(
+            provider: .elevenLabs,
             apiKeyConfigured: false,
             apiKeyValidity: .valid,
             apiCreditsExhausted: false
-        ) == .credentialsUnusable(.missingAPIKey))
+        ) == .credentialsUnusable(.missingAPIKey(.elevenLabs)))
     }
 
     @Test("Leaves unrelated phases untouched")
     func ignoresUnrelatedPhases() {
         #expect(AppPhase.transcriptionFailed("Offline").resolvingCredentialBlock(
+            provider: .elevenLabs,
             apiKeyConfigured: true,
             apiKeyValidity: .valid,
             apiCreditsExhausted: false
@@ -950,16 +956,16 @@ struct CredentialReadinessTests {
     @Test("Classifies each way a credential can block dictation")
     func classifiesBlockingStates() {
         #expect(CredentialReadiness(
-            apiKeyConfigured: false, apiKeyValidity: .unchecked, apiCreditsExhausted: false
-        ) == .missingAPIKey)
+            provider: .elevenLabs, apiKeyConfigured: false, apiKeyValidity: .unchecked, apiCreditsExhausted: false
+        ) == .missingAPIKey(.elevenLabs))
         #expect(CredentialReadiness(
-            apiKeyConfigured: true, apiKeyValidity: .invalid, apiCreditsExhausted: false
-        ) == .invalidAPIKey)
+            provider: .elevenLabs, apiKeyConfigured: true, apiKeyValidity: .invalid, apiCreditsExhausted: false
+        ) == .invalidAPIKey(.elevenLabs))
         #expect(CredentialReadiness(
-            apiKeyConfigured: true, apiKeyValidity: .valid, apiCreditsExhausted: true
+            provider: .elevenLabs, apiKeyConfigured: true, apiKeyValidity: .valid, apiCreditsExhausted: true
         ) == .creditsExhausted)
         #expect(CredentialReadiness(
-            apiKeyConfigured: true, apiKeyValidity: .valid, apiCreditsExhausted: false
+            provider: .elevenLabs, apiKeyConfigured: true, apiKeyValidity: .valid, apiCreditsExhausted: false
         ) == .ready)
     }
 
@@ -988,10 +994,10 @@ struct CredentialReadinessTests {
             previous: .ready, current: .creditsExhausted, onboardingDismissed: true, force: true
         ))
         #expect(CredentialRecoveryPolicy.shouldPresent(
-            previous: .ready, current: .invalidAPIKey, onboardingDismissed: true, force: true
+            previous: .ready, current: .invalidAPIKey(.elevenLabs), onboardingDismissed: true, force: true
         ))
         #expect(CredentialRecoveryPolicy.shouldPresent(
-            previous: .creditsExhausted, current: .missingAPIKey, onboardingDismissed: true, force: false
+            previous: .creditsExhausted, current: .missingAPIKey(.elevenLabs), onboardingDismissed: true, force: false
         ))
     }
 
@@ -1000,15 +1006,15 @@ struct CredentialReadinessTests {
         // Validation could not reach ElevenLabs. Blocking here would strand the
         // user offline with a key that is probably fine.
         #expect(CredentialReadiness(
-            apiKeyConfigured: true, apiKeyValidity: .unchecked, apiCreditsExhausted: false
+            provider: .elevenLabs, apiKeyConfigured: true, apiKeyValidity: .unchecked, apiCreditsExhausted: false
         ) == .ready)
     }
 
     @Test("Only exhausted credits route to the usage panel")
     func routesRecoveryToTheRightPlace() {
         #expect(CredentialReadiness.creditsExhausted.resolvesInUsageSettings)
-        #expect(!CredentialReadiness.missingAPIKey.resolvesInUsageSettings)
-        #expect(!CredentialReadiness.invalidAPIKey.resolvesInUsageSettings)
+        #expect(!CredentialReadiness.missingAPIKey(.elevenLabs).resolvesInUsageSettings)
+        #expect(!CredentialReadiness.invalidAPIKey(.elevenLabs).resolvesInUsageSettings)
     }
 
     @Test("Presents a launch-time problem that never changed state")
@@ -1016,14 +1022,14 @@ struct CredentialReadinessTests {
         // The stored key was already invalid when Scriber started, so nothing
         // transitions. Without the forced check the user is never told.
         #expect(CredentialRecoveryPolicy.shouldPresent(
-            previous: .invalidAPIKey,
-            current: .invalidAPIKey,
+            previous: .invalidAPIKey(.elevenLabs),
+            current: .invalidAPIKey(.elevenLabs),
             onboardingDismissed: true,
             force: true
         ))
         #expect(!CredentialRecoveryPolicy.shouldPresent(
-            previous: .invalidAPIKey,
-            current: .invalidAPIKey,
+            previous: .invalidAPIKey(.elevenLabs),
+            current: .invalidAPIKey(.elevenLabs),
             onboardingDismissed: true,
             force: false
         ))
@@ -1035,10 +1041,96 @@ struct CredentialReadinessTests {
         ))
         #expect(!CredentialRecoveryPolicy.shouldPresent(
             previous: .ready,
-            current: .invalidAPIKey,
+            current: .invalidAPIKey(.elevenLabs),
             onboardingDismissed: false,
             force: true
         ))
+    }
+}
+
+@Suite("Groq")
+struct GroqProviderTests {
+    @Test("Decodes a verbose transcription and turns its language name into a code")
+    func decodesVerboseJSON() throws {
+        let result = try ScribeClient.decodeGroqResponse(Data(#"""
+        {"task":"transcribe","language":"indonesian","duration":2.1,"text":" Halo semua.","segments":[]}
+        """#.utf8))
+        #expect(result.text == " Halo semua.")
+        #expect(result.languageCode == "id")
+        #expect(result.languageProbability == nil)
+    }
+
+    @Test("Maps Whisper's language names to ISO codes")
+    func languageCodes() {
+        #expect(GroqTranscription.languageCode("english") == "en")
+        #expect(GroqTranscription.languageCode("Japanese") == "ja")
+        #expect(GroqTranscription.languageCode("en") == "en")
+        #expect(GroqTranscription.languageCode("") == nil)
+        #expect(GroqTranscription.languageCode("klingon") == nil)
+    }
+
+    @Test("Names Groq, not ElevenLabs, in what the user reads")
+    func namesTheProvider() {
+        #expect(ScribeError.authentication(.groq).errorDescription
+            == "Groq rejected this API key. Check that it is correct and enabled.")
+        #expect(ScribeError.rateLimited(.groq).errorDescription == "Groq rate limit exceeded")
+        #expect(ScribeError.serviceUnavailable(.groq).errorDescription == "Groq is unavailable")
+    }
+
+    @Test("Classifies key checks against Groq's models endpoint")
+    func keyValidation() {
+        #expect(ScribeClient.groqKeyValidationError(statusCode: 200, data: Data()) == nil)
+        #expect(ScribeClient.groqKeyValidationError(statusCode: 401, data: Data())?.invalidatesAPIKey == true)
+        #expect(ScribeClient.groqKeyValidationError(statusCode: 403, data: Data())?.invalidatesAPIKey == true)
+        #expect(ScribeClient.groqKeyValidationError(statusCode: 429, data: Data())?.retryable == true)
+        #expect(ScribeClient.groqKeyValidationError(statusCode: 498, data: Data())?.retryable == true)
+        #expect(ScribeClient.groqKeyValidationError(statusCode: 503, data: Data())?.retryable == true)
+    }
+
+    @Test("Classifies transcription failures, with no notion of credits")
+    func transcriptionErrors() {
+        func error(_ status: Int, _ body: String = "") -> ScribeError {
+            ScribeClient.transcriptionError(provider: .groq, statusCode: status, data: Data(body.utf8), message: "m")
+        }
+        #expect(error(401).invalidatesAPIKey)
+        #expect(error(403).invalidatesAPIKey)
+        #expect(!error(413).retryable)
+        #expect(error(429).retryable)
+        #expect(error(498).retryable)
+        #expect(error(502).retryable)
+        // ElevenLabs' quota sentence in a Groq body means nothing to Groq.
+        if case .insufficientCredits = error(401, #"{"detail":{"status":"quota_exceeded"}}"#) {
+            Issue.record("A Groq rejection was read as exhausted credit")
+        }
+    }
+
+    @Test("Reads Groq's error body")
+    func errorBody() {
+        let body = Data(#"""
+        {"error":{"message":"Invalid API Key","type":"invalid_request_error","code":"invalid_api_key"}}
+        """#.utf8)
+        #expect(ScribeClient.errorMessage(data: body) == "Invalid API Key")
+        #expect(ScribeClient.errorMarker(data: body) == "invalid_api_key")
+    }
+
+    @Test("Credits never block a provider that has none")
+    func noCreditsForGroq() {
+        #expect(CredentialReadiness(
+            provider: .groq, apiKeyConfigured: true, apiKeyValidity: .valid, apiCreditsExhausted: true
+        ) == .ready)
+        #expect(CredentialReadiness(
+            provider: .groq, apiKeyConfigured: false, apiKeyValidity: .unchecked, apiCreditsExhausted: false
+        ) == .missingAPIKey(.groq))
+        #expect(CredentialReadiness.invalidAPIKey(.groq).title == "Groq API key is invalid")
+    }
+
+    @Test("Each provider owns its models, recommended first")
+    func models() {
+        #expect(TranscriptionProvider.elevenLabs.models == [.scribeV3])
+        #expect(TranscriptionProvider.groq.recommendedModel == .whisperLargeV3)
+        #expect(TranscriptionModel.whisperLargeV3Turbo.provider == .groq)
+        #expect(TranscriptionModel.whisperLargeV3.rawValue == "whisper-large-v3")
+        #expect(TranscriptionModel.whisperLargeV3Turbo.rawValue == "whisper-large-v3-turbo")
     }
 }
 

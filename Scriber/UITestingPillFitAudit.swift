@@ -49,7 +49,7 @@ enum PillFitAudit {
         ("failed", .transcriptionFailed("Connection timed out")),
         ("offline", .noInternetConnection),
         ("credits", .credentialsUnusable(.creditsExhausted)),
-        ("key", .credentialsUnusable(.missingAPIKey)),
+        ("key", .credentialsUnusable(.missingAPIKey(.elevenLabs))),
         ("no-words", .noSpeechDetected),
         ("no-sound", .noAudioSignal),
     ]
@@ -80,8 +80,9 @@ enum PillFitAudit {
             message: "Secure field detected, not pasted. Paste with ⌘V if you wish."
         ),
         .permissionsRequired([.microphone, .accessibility]),
-        .credentialsUnusable(.missingAPIKey),
-        .credentialsUnusable(.invalidAPIKey),
+        .credentialsUnusable(.missingAPIKey(.elevenLabs)),
+        .credentialsUnusable(.invalidAPIKey(.elevenLabs)),
+        .permissionsRequired([.accessibility]),
         .credentialsUnusable(.creditsExhausted),
         .transcriptionFailed("Connection timed out"),
         .dictationFailed("Dictation history could not be opened. Quit and reopen Scriber."),

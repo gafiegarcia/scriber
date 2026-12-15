@@ -141,7 +141,7 @@ struct WelcomeStep: View {
                         .font(.title3)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                    Text("Your audio goes only to ElevenLabs, and your history stays on this Mac.")
+                    Text("Your audio goes only to the transcription service you choose, and your history stays on this Mac.")
                         .font(OnboardingType.body)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -159,30 +159,53 @@ struct WelcomeStep: View {
     }
 }
 
-// MARK: - 2 · ElevenLabs key
+// MARK: - 2 · Provider and key
 
+/// The service and its key, as one decision: which provider turns recordings
+/// into text is only settled once that provider has accepted a key. Choosing a
+/// card selects the provider dictation uses, so the key typed below is always
+/// for the provider that will be used.
 struct APIKeyStep: View {
     @EnvironmentObject private var runtime: AppRuntime
     @Binding var apiKey: String
     @Binding var keyFeedback: KeySaveFeedback?
     @Binding var isChecking: Bool
 
+    private var provider: TranscriptionProvider { runtime.preferences.transcriptionProvider }
+
     var body: some View {
         OnboardingPage(
-            title: "Connect ElevenLabs",
-            subtitle: "ElevenLabs is the service that turns your recordings into text. It is currently the only one Scriber uses, and it has a generous free tier."
+            title: "Choose how Scriber transcribes",
+            subtitle: "Scriber sends each recording to the service you choose, and types what comes back. Both have a free tier, and you can add the other later in Settings."
         ) {
             VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(TranscriptionProvider.allCases) { choice in
+                        ProviderChoiceCard(provider: choice, isSelected: choice == provider) {
+                            choose(choice)
+                        }
+                    }
+                    Text(TranscriptionProvider.languageCoverage)
+                        .font(OnboardingType.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 // Above the card rather than inside it. These are the things to
                 // go and do before the field below can be filled in, and reading
                 // them off the same plate the field sits on made them look like
                 // part of it.
                 VStack(alignment: .leading, spacing: 10) {
-                    OnboardingNumberedStep(1, "[Create a free ElevenLabs account](https://elevenlabs.io/app/sign-up) if you do not have one.")
-                    // ElevenLabs' own labels, capitalized as their dashboard
-                    // capitalizes them, so the words on this step are the words
-                    // to look for on the page it sends people to.
-                    OnboardingNumberedStep(2, "[Create an API key](https://elevenlabs.io/app/developers/api-keys). If you turn **Restrict Key** on (recommended), enable **Speech to Text** under Endpoints, and **User** under Administration if you want Scriber to show your remaining credits.")
+                    switch provider {
+                    case .elevenLabs:
+                        OnboardingNumberedStep(1, "[Create a free ElevenLabs account](https://elevenlabs.io/app/sign-up) if you do not have one.")
+                        // ElevenLabs' own labels, capitalized as their dashboard
+                        // capitalizes them, so the words on this step are the words
+                        // to look for on the page it sends people to.
+                        OnboardingNumberedStep(2, "[Create an API key](https://elevenlabs.io/app/developers/api-keys). If you turn **Restrict Key** on (recommended), enable **Speech to Text** under Endpoints, and **User** under Administration if you want Scriber to show your remaining credits.")
+                    case .groq:
+                        OnboardingNumberedStep(1, "[Create a free Groq account](https://console.groq.com) if you do not have one.")
+                        OnboardingNumberedStep(2, "[Create an API key](https://console.groq.com/keys).")
+                    }
                     OnboardingNumberedStep(3, "Paste the key below.")
                 }
                 OnboardingCard {
@@ -199,7 +222,7 @@ struct APIKeyStep: View {
                             .textFieldStyle(.roundedBorder)
                             .disabled(isChecking)
                             .onSubmit(submit)
-                            .accessibilityLabel("ElevenLabs API key")
+                            .accessibilityLabel("\(provider.displayName) API key")
                             .accessibilityIdentifier("onboarding-api-key-field")
                             // Trailing, where every other primary action in
                             // setup is, rather than under the field on the left.
@@ -221,7 +244,7 @@ struct APIKeyStep: View {
                         status.frame(minHeight: 15, alignment: .leading)
                     }
                 }
-                Text("Your key is kept in this Mac's login Keychain. ElevenLabs shows it once, so save a copy in your password manager before you leave the page.")
+                Text(keychainNote)
                     .font(OnboardingType.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -229,13 +252,31 @@ struct APIKeyStep: View {
         }
         // Every arrival, forward or back, rather than once when setup opens.
         // Nothing tells Scriber that the key was deleted from the Keychain or
-        // revoked on ElevenLabs' side, so the badge is only as true as its last
-        // look — and this step is where it is claimed.
+        // revoked on the provider's side, so the badge is only as true as its
+        // last look — and this step is where it is claimed.
         .onAppear { runtime.coordinator.validateStoredAPIKey() }
     }
 
+    private var keychainNote: String {
+        switch provider {
+        case .elevenLabs:
+            "Your key is kept in this Mac's login Keychain. ElevenLabs shows it once, so save a copy in your password manager before you leave the page."
+        case .groq:
+            "Your key is kept in this Mac's login Keychain. Save a copy in your password manager too."
+        }
+    }
+
+    /// What was typed was meant for the provider that was chosen when it was
+    /// typed, so a switch clears it along with what became of the last save.
+    private func choose(_ choice: TranscriptionProvider) {
+        guard choice != provider, !isChecking else { return }
+        apiKey = ""
+        keyFeedback = nil
+        runtime.coordinator.selectTranscriptionProvider(choice)
+    }
+
     @ViewBuilder private var status: some View {
-        if runtime.coordinator.isCheckingStoredAPIKey {
+        if runtime.coordinator.isCheckingStoredAPIKey(for: provider) {
             Label {
                 Text("Checking your saved key…")
             } icon: {
@@ -248,8 +289,8 @@ struct APIKeyStep: View {
                 .font(OnboardingType.caption)
                 .foregroundStyle(keyFeedback.color)
                 .lineLimit(2)
-        } else if apiKey.isEmpty, runtime.preferences.apiKeyConfigured {
-            switch runtime.preferences.apiKeyValidity {
+        } else if apiKey.isEmpty, runtime.preferences.keyConfigured(provider) {
+            switch runtime.preferences.keyValidity(provider) {
             case .valid:
                 Label("Verified", systemImage: "checkmark.shield.fill")
                     .font(OnboardingType.caption)
@@ -272,12 +313,13 @@ struct APIKeyStep: View {
 
     private func submit() {
         guard canSubmit else { return }
+        let provider = provider
         Task {
             isChecking = true
             defer { isChecking = false }
             do {
-                try await runtime.coordinator.validateAndSaveAPIKey(apiKey)
-                keyFeedback = .saved
+                try await runtime.coordinator.validateAndSaveAPIKey(apiKey, for: provider)
+                keyFeedback = .saved(provider)
                 apiKey = ""
             } catch {
                 keyFeedback = .failed(error.localizedDescription)
@@ -286,7 +328,60 @@ struct APIKeyStep: View {
     }
 }
 
-// MARK: - 3 · ElevenLabs data use
+/// One provider offered for choosing: its name, what it is, and whether it is
+/// the one chosen. A whole card is the button, so the description is part of
+/// what is pressed rather than small print beside a control.
+private struct ProviderChoiceCard: View {
+    @EnvironmentObject private var runtime: AppRuntime
+    let provider: TranscriptionProvider
+    let isSelected: Bool
+    let choose: () -> Void
+
+    var body: some View {
+        Button(action: choose) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .font(OnboardingType.body)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(provider.displayName)
+                            .font(OnboardingType.body.weight(.semibold))
+                        if runtime.preferences.keyVerified(provider) {
+                            Label("Verified", systemImage: "checkmark.shield.fill")
+                                .font(OnboardingType.caption)
+                                .foregroundStyle(.green)
+                        }
+                    }
+                    Text(provider.summary)
+                        .font(OnboardingType.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(14)
+            .contentShape(shape)
+            .background(Color(nsColor: .controlBackgroundColor), in: shape)
+            .overlay {
+                shape.strokeBorder(
+                    isSelected ? Color.accentColor : Color(nsColor: .separatorColor),
+                    lineWidth: isSelected ? 2 : 1
+                )
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityIdentifier("onboarding-provider-\(provider.rawValue)")
+    }
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: OnboardingLayout.cardCornerRadius, style: .continuous)
+    }
+}
+
+// MARK: - 3 · Data use
 
 /// Everything Scriber has to say about ElevenLabs' training default, in one
 /// place. Setup shows it as a step; Settings opens it in a window of its own,
@@ -296,9 +391,9 @@ struct APIKeyStep: View {
 /// this screen, and two copies of it would drift the first time either is
 /// edited, with nothing failing to compile to say so.
 struct DataUseGuidance: View {
-    static let title = "One setting worth changing"
+    static let title = "Your voice, not their training data"
     static let subtitle: LocalizedStringKey = "Every ElevenLabs workspace has **Improve the models for everyone** switched on by default, which lets your recordings train their models."
-    /// Shared with Settings' ElevenLabs tab, which offers the same policy as a
+    /// Shared with Settings' Providers tab, which offers the same policy as a
     /// button. One address, so the two cannot come to point at different pages.
     static let privacyPolicyURL = URL(string: "https://elevenlabs.io/privacy-policy")!
 
@@ -336,12 +431,65 @@ struct DataUseGuidance: View {
     }
 }
 
+/// What Groq does with a recording, and the switch that stops even that.
+///
+/// Every claim here is Groq's own: its Services Agreement says it may not train
+/// on inputs or outputs, and its Your Data page says it keeps nothing by
+/// default, may log a request for up to 30 days only to troubleshoot errors or
+/// investigate suspected abuse, and lets any customer turn on Zero Data
+/// Retention under Data Controls. Recheck them against those pages before
+/// changing any of it.
+struct GroqDataUse: View {
+    static let title = "Tell Groq to forget everything"
+    static let subtitle: LocalizedStringKey = "Groq never trains on your recordings, and by default keeps none. It may still keep one for up to 30 days to troubleshoot an error or investigate suspected abuse."
+    static let yourDataURL = URL(string: "https://console.groq.com/docs/your-data")!
+    static let dataControlsURL = URL(string: "https://console.groq.com/settings/data-controls")!
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            OnboardingCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Turn on **Zero Data Retention** and Groq keeps nothing at all.")
+                        .font(OnboardingType.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 8) {
+                        OnboardingNumberedStep(1, "Open [Data Controls](https://console.groq.com/settings/data-controls) in your Groq console, signed in to the organization your key came from.")
+                        OnboardingNumberedStep(2, "Turn on **Zero Data Retention** for the whole organization.")
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("It also turns off Groq's batch and fine-tuning features, which Scriber does not use.")
+                    .font(OnboardingType.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Link("Read how Groq handles your data", destination: Self.yourDataURL)
+                    .font(OnboardingType.caption)
+                    .accessibilityIdentifier("groq-data-use-policy")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The data-use advice for the provider chosen on the step before. Each
+/// provider's default is the opposite way round — ElevenLabs trains unless told
+/// not to, Groq never trains — so each needs its own page rather than one
+/// sentence that fits neither.
 struct DataUseStep: View {
+    @EnvironmentObject private var runtime: AppRuntime
     @Binding var showsGuide: Bool
 
     var body: some View {
-        OnboardingPage(title: DataUseGuidance.title, subtitle: DataUseGuidance.subtitle) {
-            DataUseGuidance(showsGuide: $showsGuide, guideIdentifier: "onboarding-data-use-guide")
+        switch runtime.preferences.transcriptionProvider {
+        case .elevenLabs:
+            OnboardingPage(title: DataUseGuidance.title, subtitle: DataUseGuidance.subtitle) {
+                DataUseGuidance(showsGuide: $showsGuide, guideIdentifier: "onboarding-data-use-guide")
+            }
+        case .groq:
+            OnboardingPage(title: GroqDataUse.title, subtitle: GroqDataUse.subtitle) {
+                GroqDataUse()
+            }
         }
     }
 }
@@ -574,7 +722,7 @@ struct PermissionsStep: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             PermissionLabel(
-                                title: "Accessibility",
+                                title: ScriberPermission.accessibility.displayName,
                                 systemImage: "keyboard",
                                 allowed: runtime.coordinator.accessibilityGranted
                             )

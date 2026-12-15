@@ -15,18 +15,28 @@ enum KeychainError: LocalizedError {
     }
 }
 
+/// One provider's key, in an item of its own.
 struct KeychainStore: Sendable {
-    static let service = "com.gafiegarcia.scriber.elevenlabs-api-key"
     static let account = "default"
-    private static let label = "Scriber ElevenLabs API key"
     private let store: VerifiedCredentialStore<KeychainStorageBackend>
 
-    init() {
+    /// Legacy: ElevenLabs' item keeps the service name it had while it was the
+    /// only provider, so every install's stored key is still found. Renaming it
+    /// would cost a migration and buy nothing anyone sees.
+    static func service(for provider: TranscriptionProvider) -> String {
+        switch provider {
+        case .elevenLabs: "com.gafiegarcia.scriber.elevenlabs-api-key"
+        case .groq: "com.gafiegarcia.scriber.groq-api-key"
+        }
+    }
+
+    init(provider: TranscriptionProvider) {
         store = VerifiedCredentialStore(
             backend: KeychainStorageBackend(
-                service: Self.service,
+                service: Self.service(for: provider),
                 account: Self.account,
-                label: Self.label
+                label: "Scriber \(provider.displayName) API key",
+                description: "Stored locally for \(provider.displayName) transcription"
             ),
             policy: .loginKeychain
         )
@@ -58,6 +68,7 @@ private struct KeychainStorageBackend: CredentialStorageBackend {
     let service: String
     let account: String
     let label: String
+    let description: String
 
     func read(from domain: CredentialStorageDomain) throws -> String? {
         var query = baseQuery(for: domain)
@@ -82,7 +93,7 @@ private struct KeychainStorageBackend: CredentialStorageBackend {
         let attributes: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrLabel as String: label,
-            kSecAttrDescription as String: "Stored locally for Scribe transcription",
+            kSecAttrDescription as String: description,
         ]
         let update = SecItemUpdate(match as CFDictionary, attributes as CFDictionary)
         if update == errSecItemNotFound {

@@ -7,8 +7,14 @@ import ScriberCore
 @MainActor
 final class Preferences: ObservableObject {
     private enum Keys {
+        /// Legacy: ElevenLabs' credential keeps the unprefixed names it had while
+        /// it was the only provider, so an install's verified key stays verified.
         static let apiKeyConfigured = "apiKeyConfigured"
         static let apiKeyValidity = "apiKeyValidity"
+        static let groqAPIKeyConfigured = "groqAPIKeyConfigured"
+        static let groqAPIKeyValidity = "groqAPIKeyValidity"
+        static let transcriptionProvider = "transcriptionProvider"
+        static let groqModel = "groqModel"
         static let subscriptionUsage = "subscriptionUsage"
         static let apiCreditsExhausted = "apiCreditsExhausted"
         static let dictationShortcut = "dictationShortcut"
@@ -53,8 +59,16 @@ final class Preferences: ObservableObject {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
-    @Published var apiKeyConfigured: Bool { didSet { defaults.set(apiKeyConfigured, forKey: Keys.apiKeyConfigured) } }
-    @Published var apiKeyValidity: APIKeyValidity { didSet { defaults.set(apiKeyValidity.rawValue, forKey: Keys.apiKeyValidity) } }
+    @Published var elevenLabsKeyConfigured: Bool { didSet { defaults.set(elevenLabsKeyConfigured, forKey: Keys.apiKeyConfigured) } }
+    @Published var elevenLabsKeyValidity: APIKeyValidity { didSet { defaults.set(elevenLabsKeyValidity.rawValue, forKey: Keys.apiKeyValidity) } }
+    @Published var groqKeyConfigured: Bool { didSet { defaults.set(groqKeyConfigured, forKey: Keys.groqAPIKeyConfigured) } }
+    @Published var groqKeyValidity: APIKeyValidity { didSet { defaults.set(groqKeyValidity.rawValue, forKey: Keys.groqAPIKeyValidity) } }
+    /// The provider dictation uses. ElevenLabs for an install that predates the
+    /// choice, since that is the only one its key can be for.
+    @Published var transcriptionProvider: TranscriptionProvider {
+        didSet { defaults.set(transcriptionProvider.rawValue, forKey: Keys.transcriptionProvider) }
+    }
+    @Published var groqModel: TranscriptionModel { didSet { defaults.set(groqModel.rawValue, forKey: Keys.groqModel) } }
     @Published var subscriptionUsage: ElevenLabsSubscriptionUsage? { didSet { save(subscriptionUsage, key: Keys.subscriptionUsage) } }
     @Published var apiCreditsExhausted: Bool { didSet { defaults.set(apiCreditsExhausted, forKey: Keys.apiCreditsExhausted) } }
     @Published var dictationShortcut: ShortcutChord { didSet { save(dictationShortcut, key: Keys.dictationShortcut) } }
@@ -139,8 +153,15 @@ final class Preferences: ObservableObject {
         defaultAudioInputSelection: AudioInputSelection = .automatic
     ) {
         self.defaults = defaults
-        apiKeyConfigured = defaults.bool(forKey: Keys.apiKeyConfigured)
-        apiKeyValidity = defaults.string(forKey: Keys.apiKeyValidity).flatMap(APIKeyValidity.init(rawValue:)) ?? .unchecked
+        elevenLabsKeyConfigured = defaults.bool(forKey: Keys.apiKeyConfigured)
+        elevenLabsKeyValidity = defaults.string(forKey: Keys.apiKeyValidity).flatMap(APIKeyValidity.init(rawValue:)) ?? .unchecked
+        groqKeyConfigured = defaults.bool(forKey: Keys.groqAPIKeyConfigured)
+        groqKeyValidity = defaults.string(forKey: Keys.groqAPIKeyValidity).flatMap(APIKeyValidity.init(rawValue:)) ?? .unchecked
+        transcriptionProvider = defaults.string(forKey: Keys.transcriptionProvider)
+            .flatMap(TranscriptionProvider.init(rawValue:)) ?? .elevenLabs
+        groqModel = defaults.string(forKey: Keys.groqModel)
+            .flatMap(TranscriptionModel.init(rawValue:))
+            .flatMap { $0.provider == .groq ? $0 : nil } ?? TranscriptionProvider.groq.recommendedModel
         subscriptionUsage = Self.decode(ElevenLabsSubscriptionUsage.self, key: Keys.subscriptionUsage, defaults: defaults)
         apiCreditsExhausted = defaults.bool(forKey: Keys.apiCreditsExhausted)
         let storedDictation = Self.decode(ShortcutChord.self, key: Keys.dictationShortcut, defaults: defaults)
@@ -208,6 +229,50 @@ final class Preferences: ObservableObject {
         // launch, and one carried over from the old key is carried over forever.
         if defaults.object(forKey: Keys.dictationShortcut) == nil || dictationShortcut != storedDictation {
             save(dictationShortcut, key: Keys.dictationShortcut)
+        }
+    }
+
+    // MARK: Credentials, one per provider
+
+    func keyConfigured(_ provider: TranscriptionProvider) -> Bool {
+        switch provider {
+        case .elevenLabs: elevenLabsKeyConfigured
+        case .groq: groqKeyConfigured
+        }
+    }
+
+    func keyValidity(_ provider: TranscriptionProvider) -> APIKeyValidity {
+        switch provider {
+        case .elevenLabs: elevenLabsKeyValidity
+        case .groq: groqKeyValidity
+        }
+    }
+
+    func setKeyConfigured(_ configured: Bool, for provider: TranscriptionProvider) {
+        switch provider {
+        case .elevenLabs: elevenLabsKeyConfigured = configured
+        case .groq: groqKeyConfigured = configured
+        }
+    }
+
+    func setKeyValidity(_ validity: APIKeyValidity, for provider: TranscriptionProvider) {
+        switch provider {
+        case .elevenLabs: elevenLabsKeyValidity = validity
+        case .groq: groqKeyValidity = validity
+        }
+    }
+
+    /// A stored key the provider has accepted — what the **Verified** badge says.
+    func keyVerified(_ provider: TranscriptionProvider) -> Bool {
+        keyConfigured(provider) && keyValidity(provider) == .valid
+    }
+
+    /// The model dictation sends to, which follows the provider. ElevenLabs
+    /// offers Scriber one.
+    var transcriptionModel: TranscriptionModel {
+        switch transcriptionProvider {
+        case .elevenLabs: TranscriptionProvider.elevenLabs.recommendedModel
+        case .groq: groqModel
         }
     }
 

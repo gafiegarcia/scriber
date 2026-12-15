@@ -74,7 +74,9 @@ final class PasteService {
     /// because that is the only place the user can recover it from without
     /// opening a window.
     func insert(_ text: String) async -> PasteResult {
-        guard AXIsProcessTrusted() else { return .failed("Accessibility permission is not enabled.") }
+        guard AXIsProcessTrusted() else {
+            return .failed("\(ScriberPermission.accessibility.displayName) permission is not enabled.")
+        }
         let resolution = resolveTarget()
         logDeliveryContext(chosen: resolution.target)
         switch resolution {
