@@ -787,12 +787,8 @@ private struct DictationSettingsPane: View {
                     if !runtime.preferences.keyterms.isEmpty {
                         KeytermsCard(terms: runtime.preferences.keyterms, onRemove: removeKeyterm)
                     }
-                    Text(
-                        provider.acceptsKeyterms
-                            ? "ElevenLabs applies an additional usage charge when keyterms are sent."
-                            : "Only ElevenLabs uses keyterms, so dictation through Groq leaves them out."
-                    )
-                    .font(SettingsPaneLayout.cardCaption).foregroundStyle(.secondary)
+                    Text(keytermCaption)
+                        .font(SettingsPaneLayout.cardCaption).foregroundStyle(.secondary)
                 }
             }
             Section {
@@ -837,6 +833,18 @@ private struct DictationSettingsPane: View {
     }
 
     private var provider: TranscriptionProvider { runtime.preferences.transcriptionProvider }
+
+    private var keytermCaption: String {
+        switch provider {
+        case .elevenLabs:
+            return "ElevenLabs applies an additional usage charge when keyterms are sent."
+        case .groq:
+            let terms = runtime.preferences.keyterms
+            let included = ScribeClient.groqPrompt(terms).included
+            guard included < terms.count else { return "Groq passes these to Whisper as spelling hints." }
+            return "Groq passes the first \(included) to Whisper as spelling hints. The other \(terms.count - included) don't fit its limit."
+        }
+    }
 
     /// Only providers with a verified key are offered, so choosing one is never a
     /// way to stop dictation working. The provider already in use stays listed
