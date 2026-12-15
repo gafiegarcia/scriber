@@ -38,7 +38,7 @@ failures = []
 
 markdown = sorted(
     p for p in root.rglob("*.md")
-    # CLAUDE.md is a symlink to AGENTS.md; reporting both doubles every finding.
+    # A symlinked document would report every finding twice.
     if ".build" not in p.parts and "node_modules" not in p.parts and not p.is_symlink()
 )
 sources = {p.name: p for d in ("Scriber", "ScriberCore", "ScriberCoreTests")
