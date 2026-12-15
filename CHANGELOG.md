@@ -4,6 +4,10 @@ This file records intentionally identified Scriber releases and prerelease snaps
 
 ## Unreleased
 
+## 0.11.0 (build 410) — 2026-12-15
+
+A redesigned menu bar menu, with your recent dictations, your ElevenLabs credits and a way to start dictating without the shortcut. Updates you ask for now show their progress in the pill. Long dictations no longer time out while uploading, and recordings are half the size.
+
 ### Added
 
 - **A redesigned menu bar menu.** It opens with Scriber's name and version, and clicking that row opens the app. **Start Dictation** starts a hands-free dictation without the shortcut, which it shows beside it. **Recent Dictations** lists your last five transcripts; choose one to copy it, and a brief **Copied** confirms it. **ElevenLabs credits** shows how much you have left, and **Check for Updates…** and **Settings…** sit at the bottom. The two grey lines about holding and tapping the shortcut are gone.
@@ -14,9 +18,12 @@ This file records intentionally identified Scriber releases and prerelease snaps
 ### Changed
 
 - **Recordings are half the size.** Scriber was meant to record at 64 kbps but had been saving at about 128 kbps, so every dictation uploaded twice the data it needed to. It now records at 64 kbps.
+- **An update leaves your windows as they were.** When Scriber updates and restarts, it now brings back exactly the windows you had open — the main window, Settings, both or neither — whether it updated by itself at the lock screen or because you chose **Update** or **Install**. They return behind whatever you are working in, and the app you were typing in keeps the keyboard. Before, choosing **Update** always brought the main window back, even if you had closed it. This takes effect from the update after this one, since it is the version being replaced that notes which windows were open.
 - **Install Now** in Settings → General is now **Relaunch Now**.
 
-- **An update leaves your windows as they were.** When Scriber updates and restarts, it now brings back exactly the windows you had open — the main window, Settings, both or neither — whether it updated by itself at the lock screen or because you chose **Update** or **Install**. They return behind whatever you are working in, and the app you were typing in keeps the keyboard. Before, choosing **Update** always brought the main window back, even if you had closed it. This takes effect from the update after this one, since it is the version being replaced that notes which windows were open.
+### Fixed
+
+- **Long dictations no longer time out while uploading.** A dictation of a few minutes could take half a minute or more to upload, then fail with **Connection timed out** even though ElevenLabs had transcribed it and charged for it. Recordings now upload over a connection that does not slow down this way, opened while you are still talking. If a dictation longer than a minute does time out, Scriber no longer sends it again by itself, since each repeat is charged in full; retry it from **Dictation history** when you choose.
 
 ## 0.10.1 (build 404) — 2026-11-12
 
@@ -30,7 +37,6 @@ The first update Scriber installs by itself. Dictations now go to ElevenLabs' Sc
 
 ### Fixed
 
-- **Long dictations no longer time out while uploading.** A dictation of a few minutes could take half a minute or more to upload, then fail with **Connection timed out** even though ElevenLabs had transcribed it and charged for it. Recordings now upload over a connection that does not slow down this way, opened while you are still talking. If a dictation longer than a minute does time out, Scriber no longer sends it again by itself, since each repeat is charged in full; retry it from **Dictation history** when you choose.
 - **Updating no longer opens Scriber's window.** When Scriber installed an update at the lock screen and restarted itself, it came back with its main window open, waiting for you when you unlocked. It now comes back quietly, the way it does when your Mac starts up: menu bar and shortcut only. Settings → General still says **Updated to vX today** if you want to know.
 
 ## 0.10.0 (build 402) — 2026-11-11
