@@ -714,8 +714,8 @@ private struct DictationSettingsPane: View {
                 } else {
                     SettingsToggle(
                         "Remove filler words and false starts",
-                        caption: "Only ElevenLabs offers this.",
-                        isOn: $runtime.preferences.noVerbatim
+                        caption: "Only ElevenLabs offers this. Whisper leaves out some filler words on its own.",
+                        isOn: .constant(false)
                     )
                     .disabled(true)
                 }
