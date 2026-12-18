@@ -1124,26 +1124,6 @@ struct GroqProviderTests {
         #expect(CredentialReadiness.invalidAPIKey(.groq).title == "Groq API key is invalid")
     }
 
-    @Test("Keyterms become a prompt Groq will accept, in the user's order")
-    func keytermPrompt() {
-        #expect(ScribeClient.groqPrompt([]).prompt == nil)
-        #expect(ScribeClient.groqPrompt(["Scriber", "Sobat HAPE"]) == ("Scriber, Sobat HAPE", 2))
-
-        // 100 keyterms of 50 characters, the most Settings stores, run to about
-        // 5,200 characters. Groq answers anything past 896 with a 400.
-        let full = (1...ScribeClient.keytermLimit).map { String(format: "%03d", $0) + String(repeating: "x", count: 47) }
-        let capped = ScribeClient.groqPrompt(full)
-        let prompt = capped.prompt ?? ""
-        #expect(prompt.utf8.count <= ScribeClient.groqPromptLimit)
-        #expect(capped.included == 17)
-        #expect(prompt.hasPrefix("001x"))
-        #expect(!prompt.contains("018x"))
-
-        // A multibyte term is measured in bytes, never undercounted.
-        let accented = Array(repeating: String(repeating: "é", count: 50), count: 20)
-        #expect((ScribeClient.groqPrompt(accented).prompt ?? "").utf8.count <= ScribeClient.groqPromptLimit)
-    }
-
     @Test("Each provider owns its models, recommended first")
     func models() {
         #expect(TranscriptionProvider.elevenLabs.models == [.scribeV3])

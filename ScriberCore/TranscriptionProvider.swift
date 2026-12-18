@@ -27,7 +27,7 @@ public enum TranscriptionProvider: String, Codable, CaseIterable, Hashable, Send
     public var summary: String {
         switch self {
         case .elevenLabs:
-            "Scribe v3 is the more accurate of the two, and removes filler words and false starts. ElevenLabs trains on your recordings unless you switch that off, and may keep data about your voice for up to three years."
+            "Scribe v3 is the more accurate of the two, removes filler words, and spells your keyterms. ElevenLabs trains on your recordings unless you switch that off, and may keep data about your voice for up to three years."
         case .groq:
             "Runs OpenAI's Whisper: slightly less accurate, and good for everyday dictation. Groq never trains on your recordings, and keeps none of them once Zero Data Retention is on."
         }
@@ -35,6 +35,13 @@ public enum TranscriptionProvider: String, Codable, CaseIterable, Hashable, Send
 
     /// Whether the provider has an equivalent of ElevenLabs' `no_verbatim`.
     public var removesFillerWords: Bool { self == .elevenLabs }
+
+    /// Whether the provider takes the user's keyterms.
+    // Do not: send keyterms to Groq as Whisper's `prompt`. The prompt is read as
+    // the text spoken just before the recording, so it carries its style along
+    // with its spellings: a bare list once stripped a whole dictation of its
+    // capitals and punctuation. Whisper on Groq has no keyterm mechanism.
+    public var acceptsKeyterms: Bool { self == .elevenLabs }
 
     /// Whether the provider reports an account balance Scriber can read.
     public var reportsCredits: Bool { self == .elevenLabs }

@@ -415,28 +415,6 @@ public struct ScribeClient: Sendable {
         return validated
     }
 
-    /// The longest prompt Groq accepts. Its docs give 224 tokens; what it
-    /// enforces is this many characters, and a longer prompt fails the whole
-    /// request with a 400 rather than being cut.
-    public static let groqPromptLimit = 896
-
-    /// Keyterms as Whisper's prompt, which takes spellings as plain text rather
-    /// than instructions: a comma-separated list, in the user's order, of as
-    /// many as fit `groqPromptLimit`. Measured in UTF-8 bytes, which is never
-    /// fewer than the characters Groq counts, whatever it counts them in.
-    /// `included` is how many made it in; the prompt is nil when none did.
-    public static func groqPrompt(_ keyterms: [String]) -> (prompt: String?, included: Int) {
-        var prompt = ""
-        var included = 0
-        for term in keyterms {
-            let candidate = prompt.isEmpty ? term : prompt + ", " + term
-            guard candidate.utf8.count <= groqPromptLimit else { break }
-            prompt = candidate
-            included += 1
-        }
-        return (prompt.isEmpty ? nil : prompt, included)
-    }
-
     /// Validates keyterms against what Scribe itself accepts, which is looser
     /// than `keytermLimit`.
     public static func validateKeyterms(_ keyterms: [String]) throws -> [String] {
@@ -592,7 +570,7 @@ public struct ScribeClient: Sendable {
         // keyterms, so transcription holds a list only to Scribe's own limits.
         // Holding it to `keytermLimit` would fail every dictation of anyone who
         // saved more. The live code can no longer produce such a list.
-        let keyterms = try Self.validateKeyterms(input.keyterms)
+        let keyterms = input.provider.acceptsKeyterms ? try Self.validateKeyterms(input.keyterms) : []
         let delays: [TimeInterval] = [3, 5]
         var lastError: Error?
         let started = ContinuousClock().now
@@ -710,7 +688,6 @@ public struct ScribeClient: Sendable {
             field("response_format", "verbose_json")
             field("temperature", "0")
             if input.languageCode != "auto" { field("language", input.languageCode) }
-            if let prompt = Self.groqPrompt(keyterms).prompt { field("prompt", prompt) }
         }
         append("--\(boundary)\r\n")
         append("Content-Disposition: form-data; name=\"file\"; filename=\"dictation.m4a\"\r\n")
