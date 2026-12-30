@@ -724,6 +724,11 @@ final class AppCoordinator: ObservableObject {
         }
         let trusted = AccessibilityTrust.requestAccess()
         Self.dictationLog.notice("accessibility prompt requested trusted=\(trusted, privacy: .public)")
+        // On macOS 27.3+, AXIsProcessTrustedWithOptions registers Scriber under
+        // "+ → Recently Requested" silently without opening System Settings.
+        if !trusted, ScriberPermission.usesProtectionOverrideFlow {
+            openAccessibilitySettings()
+        }
     }
 
     /// Opens System Settings and brings it to the front. `NSWorkspace.open(_:)`
