@@ -185,14 +185,51 @@ struct ShortcutMatcherTests {
 
 @Suite("Permission readiness")
 struct PermissionReadinessTests {
+    @Test("Names the Accessibility privacy pane for each macOS version")
+    func accessibilityPaneNameByOSVersion() {
+        let v26 = OperatingSystemVersion(majorVersion: 26, minorVersion: 4, patchVersion: 0)
+        let v27_0 = OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0)
+        let v27_2 = OperatingSystemVersion(majorVersion: 27, minorVersion: 2, patchVersion: 1)
+        let v27_3 = OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+        let v27_3_1 = OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 1)
+        let v28 = OperatingSystemVersion(majorVersion: 28, minorVersion: 0, patchVersion: 0)
+
+        #expect(ScriberPermission.accessibilityPaneName(for: v26) == "Accessibility")
+        #expect(ScriberPermission.accessibilityPaneName(for: v27_0) == "Device Control and Data Access")
+        #expect(ScriberPermission.accessibilityPaneName(for: v27_2) == "Device Control and Data Access")
+        #expect(ScriberPermission.accessibilityPaneName(for: v27_3) == "System & App Protection Override")
+        #expect(ScriberPermission.accessibilityPaneName(for: v27_3_1) == "System & App Protection Override")
+        #expect(ScriberPermission.accessibilityPaneName(for: v28) == "System & App Protection Override")
+    }
+
     @Test("Reports each missing requirement in a stable order")
     func missingRequirements() {
         let readiness = PermissionReadiness(microphoneGranted: false, accessibilityGranted: false)
 
         #expect(readiness.missingPermissions == [.microphone, .accessibility])
         #expect(!readiness.isReady)
+        #expect(!readiness.accessibilityPartial)
         #expect(readiness.recoveryMessage.contains(
             "Microphone, then \(ScriberPermission.accessibilityPaneName)"
+        ))
+    }
+
+    @Test("Treats partial per-app access as not ready and names the all-apps requirement")
+    func partialAccessibilityState() {
+        let partial = PermissionReadiness(microphoneGranted: true, accessibilityAccess: .partial)
+        let denied = PermissionReadiness(microphoneGranted: true, accessibilityAccess: .denied)
+        let bothMissingWithPartial = PermissionReadiness(microphoneGranted: false, accessibilityAccess: .partial)
+
+        #expect(!partial.isReady)
+        #expect(partial.accessibilityPartial)
+        #expect(partial.missingPermissions == [.accessibility])
+        #expect(partial.recoveryMessage.contains("for all apps"))
+        #expect(bothMissingWithPartial.recoveryMessage.contains("for all apps"))
+        #expect(PermissionRecoveryPolicy.shouldPresent(
+            previous: denied,
+            current: partial,
+            onboardingDismissed: true,
+            force: false
         ))
     }
 

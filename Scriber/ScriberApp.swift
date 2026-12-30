@@ -55,6 +55,10 @@ enum AppLaunchConfiguration {
         isUITesting && launchArguments.contains("--ui-testing-missing-permissions")
     }
 
+    static var simulatesPartialAccessibility: Bool {
+        isUITesting && launchArguments.contains("--ui-testing-partial-accessibility")
+    }
+
     /// Fills the in-memory history so the Dictation list can be checked without
     /// touching the user's real entries. See `UITestingHistoryFixture`.
     static var seedsDictationHistory: Bool {
@@ -274,10 +278,10 @@ enum AppLaunchConfiguration {
         !startsInBackground || !(updateRelaunch?.windows.isEmpty ?? true)
     }
 
-    /// `--ui-testing-limit-pill` reads as fully permitted, because a Debug build
-    /// holds no grants of its own and its launch permission pill would replace
-    /// the one being inspected.
     static var permissionReadinessOverride: PermissionReadiness? {
+        if simulatesPartialAccessibility {
+            return PermissionReadiness(microphoneGranted: true, accessibilityAccess: .partial)
+        }
         if simulatesMissingPermissions {
             return PermissionReadiness(missingPermissions: [.microphone, .accessibility])
         }

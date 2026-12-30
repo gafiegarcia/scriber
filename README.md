@@ -154,7 +154,7 @@ Or [**download the latest release**](https://github.com/gafiegarcia/scriber/rele
 
 Scriber is signed and notarized. Once opened, follow the setup.
 
-Setup will ask you to pick ElevenLabs or Groq and paste its key, then for Microphone access and Accessibility access (called **Device Control and Data Access** on macOS 27). Scriber needs Accessibility because its whole job is typing into whatever app you are already in.
+Setup will ask you to pick ElevenLabs or Groq and paste its key, then for Microphone access and **System & App Protection Override** (called **Device Control and Data Access** on macOS 27.0–27.2, and **Accessibility** on macOS 26). Scriber needs this permission because its whole job is typing into whatever app you are already in.
 
 Scriber keeps itself up to date: it checks GitHub once a day, downloads a new version quietly, and installs it the next time your Mac locks or you quit Scriber. Switch **Automatically update** off in Settings → General and it asks you first instead. Homebrew installs update the same way.
 

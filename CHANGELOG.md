@@ -12,7 +12,7 @@ This file records intentionally identified Scriber releases and prerelease snaps
 ### Changed
 
 - **Settings' ElevenLabs tab is now Providers**, holding both keys.
-- **The Accessibility permission goes by its macOS 27 name.** macOS 27 calls it **Device Control and Data Access**, and Scriber now does too, so its buttons match what System Settings shows. On macOS 26 it is still **Accessibility**.
+- **Permission labels follow macOS 27 and 27.3, and detect partial access.** Scriber now matches System Settings on every supported macOS: **System & App Protection Override** on macOS 27.3+, **Device Control and Data Access** on 27.0–27.2, and **Accessibility** on 26. On macOS 27.3+, Scriber checks for whole-Mac access rather than treating per-app access as ready — showing an amber **partial access** warning if only specific apps were allowed — and adds a short inline setup hint for the **+ → Recently Requested → Override System Protections** flow. Permission buttons now use a concise **Open Settings** label so long macOS 27 pane names never truncate.
 - **New titles for setup's privacy step:** "Your voice, not their training data" with ElevenLabs, "Tell Groq to forget everything" with Groq.
 
 ## 0.11.0 (build 410) — 2026-12-15

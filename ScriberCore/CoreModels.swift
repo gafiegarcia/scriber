@@ -378,12 +378,19 @@ public struct SubscriptionUsagePresentation: Equatable, Sendable {
     public var showsUnavailableRetry: Bool { usageUnavailable }
 }
 
+public enum AccessibilityAccessState: String, Equatable, Hashable, Sendable {
+    case denied
+    case partial
+    case full
+
+    public var isFull: Bool { self == .full }
+    public var isPartial: Bool { self == .partial }
+}
+
 public enum ScriberPermission: String, CaseIterable, Hashable, Sendable {
     case microphone
     case accessibility
 
-    /// The name System Settings gives the grant, so the word Scriber uses is the
-    /// word the user finds under Privacy & Security.
     public var displayName: String {
         switch self {
         case .microphone: "Microphone"
@@ -391,27 +398,58 @@ public enum ScriberPermission: String, CaseIterable, Hashable, Sendable {
         }
     }
 
-    /// Platform: macOS 27 lists the Accessibility grant under **Device Control and
-    /// Data Access**; macOS 26 calls the same pane **Accessibility**. Read off the
-    /// System Settings privacy pane's own strings on 27.2. Check the pane's name
-    /// on each new macOS release and follow it here.
+    // Read from SecurityPrivacyExtension's Localizable.loctable (key ACCESSIBILITY):
+    // macOS 26: "Accessibility", 27.0–27.2: "Device Control and Data Access",
+    // 27.3+: "System & App Protection Override".
     public static var accessibilityPaneName: String {
-        if #available(macOS 27, *) { "Device Control and Data Access" } else { "Accessibility" }
+        accessibilityPaneName(for: ProcessInfo.processInfo.operatingSystemVersion)
+    }
+
+    public static func accessibilityPaneName(for version: OperatingSystemVersion) -> String {
+        if version.majorVersion > 27 || (version.majorVersion == 27 && version.minorVersion >= 3) {
+            "System & App Protection Override"
+        } else if version.majorVersion == 27 {
+            "Device Control and Data Access"
+        } else {
+            "Accessibility"
+        }
+    }
+
+    public static var usesProtectionOverrideFlow: Bool {
+        ProcessInfo.processInfo.isOperatingSystemAtLeast(
+            OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+        )
     }
 }
 
 public struct PermissionReadiness: Equatable, Sendable {
     public let missingPermissions: [ScriberPermission]
+    public let accessibilityPartial: Bool
 
-    public init(microphoneGranted: Bool, accessibilityGranted: Bool) {
+    public init(
+        microphoneGranted: Bool,
+        accessibilityAccess: AccessibilityAccessState
+    ) {
         var missing: [ScriberPermission] = []
         if !microphoneGranted { missing.append(.microphone) }
-        if !accessibilityGranted { missing.append(.accessibility) }
+        if !accessibilityAccess.isFull { missing.append(.accessibility) }
         missingPermissions = missing
+        accessibilityPartial = accessibilityAccess == .partial
     }
 
-    public init(missingPermissions: [ScriberPermission]) {
+    public init(microphoneGranted: Bool, accessibilityGranted: Bool) {
+        self.init(
+            microphoneGranted: microphoneGranted,
+            accessibilityAccess: accessibilityGranted ? .full : .denied
+        )
+    }
+
+    public init(
+        missingPermissions: [ScriberPermission],
+        accessibilityPartial: Bool = false
+    ) {
         self.missingPermissions = ScriberPermission.allCases.filter(missingPermissions.contains)
+        self.accessibilityPartial = accessibilityPartial && self.missingPermissions.contains(.accessibility)
     }
 
     public var isReady: Bool { missingPermissions.isEmpty }
@@ -420,10 +458,13 @@ public struct PermissionReadiness: Equatable, Sendable {
         switch missingPermissions {
         case [.microphone]:
             "Enable Microphone so Scriber can record dictation."
+        case [.accessibility] where accessibilityPartial:
+            "Allow \(ScriberPermission.accessibilityPaneName) for all apps so Scriber can detect global shortcuts and insert text."
         case [.accessibility]:
             "Enable \(ScriberPermission.accessibilityPaneName) so Scriber can detect global shortcuts and insert text."
-        // Do not: join the two with "and". The pane's macOS 27 name already
-        // holds one, and two read as three permissions.
+        // Avoid joining with "and": macOS 27 pane names already contain "and" / "&".
+        case [.microphone, .accessibility] where accessibilityPartial:
+            "Enable Microphone, then allow \(ScriberPermission.accessibilityPaneName) for all apps, before using dictation shortcuts."
         case [.microphone, .accessibility]:
             "Enable Microphone, then \(ScriberPermission.accessibilityPaneName), before using dictation shortcuts."
         default:

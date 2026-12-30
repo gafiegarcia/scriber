@@ -107,7 +107,7 @@ A Developer ID signature does not change between builds, so the login-Keychain a
 
 macOS records the signing identity of the app it granted Accessibility to, and revalidates it on every launch. Two Scribers signed differently are two apps to macOS sharing one row in the list — your own build beside the downloaded Scriber, a Debug build beside a Release one, or any build after ad-hoc signing (`CODE_SIGN_IDENTITY="-"`), which identifies the app by a hash of the binary. The row belongs to whichever was granted first: Scriber reports Accessibility as missing and its shortcut stays dead while System Settings shows the switch on.
 
-Toggling the switch does not fix it. Quit every Scriber, remove the row with **–** in **Privacy & Security → Device Control and Data Access** (**Accessibility** before macOS 27), then open the Scriber you mean to use, press **Allow**, choose **Open System Settings**, and switch it on. Quit first: removing the row while a Scriber holding the grant is running freezes the Mac's input for up to a minute.
+Toggling the switch does not fix it. Quit every Scriber, remove the row with **–** in **Privacy & Security → System & App Protection Override** (**Device Control and Data Access** on macOS 27.0–27.2; **Accessibility** on macOS 26), then open the Scriber you mean to use, press **Allow**, and grant whole-Mac access (**Override System Protections** on 27.3+). Quit first: removing the row while a Scriber holding the grant is running freezes the Mac's input for up to a minute.
 
 ## Build directory housekeeping
 

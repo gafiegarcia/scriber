@@ -94,7 +94,8 @@ final class AppCoordinator: ObservableObject {
     /// The update pill went away while its step only waited on the user —
     /// dismissed, timed out, or replaced by a dictation — which ends the flow.
     var onUpdatePillRetired: (() -> Void)?
-    @Published private(set) var accessibilityGranted = AXIsProcessTrusted()
+    @Published private(set) var accessibilityAccess: AccessibilityAccessState = AccessibilityTrust.current
+    var accessibilityGranted: Bool { accessibilityAccess.isFull }
     @Published private(set) var microphoneGranted = AudioRecorder.microphoneAuthorized
     @Published private(set) var microphonePermissionState = AudioRecorder.microphonePermissionState
     @Published private(set) var launchAtLoginState = LaunchAtLoginService.state
@@ -531,7 +532,7 @@ final class AppCoordinator: ObservableObject {
     var permissionReadiness: PermissionReadiness {
         PermissionReadiness(
             microphoneGranted: microphoneGranted,
-            accessibilityGranted: accessibilityGranted
+            accessibilityAccess: accessibilityAccess
         )
     }
 
@@ -620,20 +621,21 @@ final class AppCoordinator: ObservableObject {
     ) {
         let previousReadiness = permissionReadiness
         if let permissionReadinessOverride {
-            accessibilityGranted = !permissionReadinessOverride.missingPermissions.contains(.accessibility)
+            if !permissionReadinessOverride.missingPermissions.contains(.accessibility) {
+                accessibilityAccess = .full
+            } else {
+                accessibilityAccess = permissionReadinessOverride.accessibilityPartial ? .partial : .denied
+            }
             microphoneGranted = !permissionReadinessOverride.missingPermissions.contains(.microphone)
             microphonePermissionState = microphoneGranted ? .allowed : .denied
         } else {
-            // Assign only on change. `@Published` publishes on every assignment and
-            // the poll above runs on `.common`, so it fires while a menu is
-            // tracking; a no-op write re-evaluates the whole `App` body, SwiftUI
-            // reinstalls the main menu, and the open Window menu loses the items
-            // AppKit contributes from the key window — Close ⌘W among them.
-            let trusted = AXIsProcessTrusted()
-            if accessibilityGranted != trusted {
-                accessibilityGranted = trusted
+            // Assign only on change: the poll runs on `.common` during menu tracking, and a no-op
+            // `@Published` write makes SwiftUI reinstall the main menu, dropping AppKit Window items.
+            let access = AccessibilityTrust.current
+            if accessibilityAccess != access {
+                accessibilityAccess = access
                 Self.permissionLog.notice(
-                    "accessibility: granted=\(trusted, privacy: .public) source=\(source.rawValue, privacy: .public)"
+                    "accessibility: state=\(access.rawValue, privacy: .public) source=\(source.rawValue, privacy: .public)"
                 )
             }
             let authorized = AudioRecorder.microphoneAuthorized
@@ -715,13 +717,12 @@ final class AppCoordinator: ObservableObject {
         refreshAudioInputDevices()
     }
 
-    /// Backs the Accessibility row's single Allow button. Raises the system prompt
-    /// alone, which lists Scriber in the Accessibility pane even from a running
-    /// process and offers its own way into System Settings.
     func allowAccessibility() {
-        // Do not: spell the key as `kAXTrustedCheckOptionPrompt`. Swift 6 rejects
-        // that global as not concurrency-safe; this is its value.
-        let trusted = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        if accessibilityAccess == .partial {
+            openAccessibilitySettings()
+            return
+        }
+        let trusted = AccessibilityTrust.requestAccess()
         Self.dictationLog.notice("accessibility prompt requested trusted=\(trusted, privacy: .public)")
     }
 

@@ -64,17 +64,13 @@ final class PasteService {
         NSPasteboard.PasteboardType("de.petermaurer.TransientPasteboardType")
     ]
 
-    /// A dictation that lands leaves the clipboard exactly as it found it. The
-    /// transcript travels as a concealed, promised item, so clipboard managers
-    /// cannot take a copy of dictation in flight nor fake the request that
-    /// confirms delivery, and once the destination has taken it the user's own
-    /// clipboard comes back.
-    ///
-    /// A dictation that does not land stays on the clipboard as ordinary text,
-    /// because that is the only place the user can recover it from without
-    /// opening a window.
     func insert(_ text: String) async -> PasteResult {
-        guard AXIsProcessTrusted() else {
+        switch AccessibilityTrust.current {
+        case .full:
+            break
+        case .partial:
+            return .failed("\(ScriberPermission.accessibility.displayName) is only allowed for specific apps. Allow all apps in System Settings.")
+        case .denied:
             return .failed("\(ScriberPermission.accessibility.displayName) permission is not enabled.")
         }
         let resolution = resolveTarget()

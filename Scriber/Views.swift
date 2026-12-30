@@ -1547,17 +1547,23 @@ private struct PermissionsSettingsPane: View {
     var body: some View {
         SettingsPane(accessibilityIdentifier: "settings-permissions-pane") {
             Section {
-                PermissionStatusRow(
-                    title: ScriberPermission.accessibility.displayName,
-                    systemImage: "keyboard",
-                    allowed: runtime.coordinator.accessibilityGranted
-                ) {
-                    AccessibilityPermissionButton()
+                VStack(alignment: .leading, spacing: SettingsPaneLayout.captionGap) {
+                    PermissionStatusRow(
+                        title: ScriberPermission.accessibility.displayName,
+                        systemImage: "keyboard",
+                        state: PermissionRowState(accessibilityAccess: runtime.coordinator.accessibilityAccess)
+                    ) {
+                        AccessibilityPermissionButton()
+                    }
+                    AccessibilityPermissionGuidance(
+                        access: runtime.coordinator.accessibilityAccess,
+                        font: SettingsPaneLayout.cardCaption
+                    )
                 }
                 PermissionStatusRow(
                     title: "Microphone",
                     systemImage: "mic",
-                    allowed: runtime.coordinator.microphoneGranted
+                    state: runtime.coordinator.microphoneGranted ? .allowed : .required
                 ) {
                     MicrophonePermissionButton()
                 }
@@ -1566,18 +1572,15 @@ private struct PermissionsSettingsPane: View {
         }
     }
 
-    /// A signpost, not a status row. Core Audio ships no preflight for process
-    /// taps, so the only way to read this grant is to attempt one — which is
-    /// what raises the prompt. The row says what macOS will not report and
-    /// points at where to look, and claims nothing about the answer.
     private var systemAudioSignpost: some View {
         VStack(alignment: .leading, spacing: SettingsPaneLayout.captionGap) {
             HStack {
                 Label("Screen & System Audio Recording", systemImage: "speaker.wave.2")
                 Spacer()
-                Button("Open Recording Settings") {
+                Button("Open Settings") {
                     runtime.coordinator.openSystemAudioPrivacySettings()
                 }
+                .accessibilityLabel("Open Screen & System Audio Recording Settings")
                 .accessibilityIdentifier("open-system-audio-privacy-signpost")
             }
             Text("Used only to mute other apps while you dictate. macOS does not report whether this one is granted, so Scriber cannot show it here — muting works either way.")
@@ -1588,20 +1591,17 @@ private struct PermissionsSettingsPane: View {
     }
 }
 
-// While a grant is missing, both rows offer one button with one word; the steps
-// behind it are Scriber's problem, not a changing button title. Once granted, the
-// button leads back to the pane holding the grant and is named for that pane —
-// three buttons reading "Open Settings" would announce identically to VoiceOver,
-// and would name Scriber's own Settings besides.
 struct MicrophonePermissionButton: View {
     @EnvironmentObject private var runtime: AppRuntime
 
     var body: some View {
         if runtime.coordinator.microphoneGranted {
-            Button("Open Microphone Settings") { runtime.coordinator.openMicrophoneSettings() }
+            Button("Open Settings") { runtime.coordinator.openMicrophoneSettings() }
+                .accessibilityLabel("Open Microphone Settings")
                 .accessibilityIdentifier("open-microphone-settings")
         } else {
             Button("Allow") { Task { await runtime.coordinator.allowMicrophone() } }
+                .accessibilityLabel("Allow Microphone")
         }
     }
 }
@@ -1610,13 +1610,52 @@ struct AccessibilityPermissionButton: View {
     @EnvironmentObject private var runtime: AppRuntime
 
     var body: some View {
-        if runtime.coordinator.accessibilityGranted {
-            Button("Open \(ScriberPermission.accessibility.displayName) Settings") {
+        switch runtime.coordinator.accessibilityAccess {
+        case .full, .partial:
+            Button("Open Settings") {
                 runtime.coordinator.openAccessibilitySettings()
             }
-                .accessibilityIdentifier("open-accessibility-settings")
-        } else {
+            .accessibilityLabel("Open \(ScriberPermission.accessibility.displayName) Settings")
+            .accessibilityIdentifier("open-accessibility-settings")
+        case .denied:
             Button("Allow") { runtime.coordinator.allowAccessibility() }
+                .accessibilityLabel("Allow \(ScriberPermission.accessibility.displayName)")
+        }
+    }
+}
+
+struct AccessibilityPermissionGuidance: View {
+    let access: AccessibilityAccessState
+    let font: Font
+
+    @ViewBuilder var body: some View {
+        switch access {
+        case .partial:
+            Text("Scriber currently only has access to specific apps. Turn on **Control Your Entire Mac and All Apps** so dictation works wherever your cursor is.")
+                .font(font)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        case .denied where ScriberPermission.usesProtectionOverrideFlow:
+            Text("In System Settings, click **+**, choose **Scriber** under **Recently Requested**, then select **Override System Protections**.")
+                .font(font)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        case .denied, .full:
+            EmptyView()
+        }
+    }
+}
+
+enum PermissionRowState {
+    case allowed
+    case partial
+    case required
+
+    init(accessibilityAccess: AccessibilityAccessState) {
+        switch accessibilityAccess {
+        case .full: self = .allowed
+        case .partial: self = .partial
+        case .denied: self = .required
         }
     }
 }
@@ -1624,26 +1663,47 @@ struct AccessibilityPermissionButton: View {
 struct PermissionLabel: View {
     let title: String
     let systemImage: String
-    let allowed: Bool
+    let state: PermissionRowState
 
     var body: some View {
-        Label(
-            allowed ? "\(title) allowed" : "\(title) required",
-            systemImage: allowed ? "checkmark.circle.fill" : systemImage
-        )
-        .foregroundStyle(allowed ? Color.green : Color.primary)
+        Label(labelText, systemImage: iconName)
+            .foregroundStyle(foregroundColor)
+    }
+
+    private var labelText: String {
+        switch state {
+        case .allowed: "\(title) allowed"
+        case .partial: "\(title) — partial access"
+        case .required: "\(title) required"
+        }
+    }
+
+    private var iconName: String {
+        switch state {
+        case .allowed: "checkmark.circle.fill"
+        case .partial: "exclamationmark.triangle.fill"
+        case .required: systemImage
+        }
+    }
+
+    private var foregroundColor: Color {
+        switch state {
+        case .allowed: .green
+        case .partial: .orange
+        case .required: .primary
+        }
     }
 }
 
 private struct PermissionStatusRow<Actions: View>: View {
     let title: String
     let systemImage: String
-    let allowed: Bool
+    let state: PermissionRowState
     @ViewBuilder let actions: Actions
 
     var body: some View {
         HStack {
-            PermissionLabel(title: title, systemImage: systemImage, allowed: allowed)
+            PermissionLabel(title: title, systemImage: systemImage, state: state)
             Spacer()
             actions
         }

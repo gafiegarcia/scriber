@@ -712,7 +712,7 @@ struct PermissionsStep: View {
                         granted
                     } else {
                         HStack {
-                            PermissionLabel(title: "Microphone", systemImage: "mic", allowed: false)
+                            PermissionLabel(title: "Microphone", systemImage: "mic", state: .required)
                             Spacer()
                             MicrophonePermissionButton()
                         }
@@ -724,15 +724,21 @@ struct PermissionsStep: View {
                             PermissionLabel(
                                 title: ScriberPermission.accessibility.displayName,
                                 systemImage: "keyboard",
-                                allowed: runtime.coordinator.accessibilityGranted
+                                state: PermissionRowState(accessibilityAccess: runtime.coordinator.accessibilityAccess)
                             )
                             Spacer()
                             AccessibilityPermissionButton()
                         }
-                        Text("Lets Scriber notice your shortcut in any app, and put your words where your cursor is.")
-                            .font(OnboardingType.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if runtime.coordinator.accessibilityAccess != .partial {
+                            Text("Lets Scriber notice your shortcut in any app, and put your words where your cursor is.")
+                                .font(OnboardingType.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        AccessibilityPermissionGuidance(
+                            access: runtime.coordinator.accessibilityAccess,
+                            font: OnboardingType.caption
+                        )
                     }
                 }
             }

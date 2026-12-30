@@ -137,25 +137,14 @@ final class GlobalShortcutService {
 
     private func reenableTap(timedOut: Bool) {
         guard let eventTap else { return }
+        let access = AccessibilityTrust.current
         Self.log.notice(
-            "shortcutTap: disabled reason=\(timedOut ? "timeout" : "userInput", privacy: .public) trusted=\(AXIsProcessTrusted(), privacy: .public)"
+            "shortcutTap: disabled reason=\(timedOut ? "timeout" : "userInput", privacy: .public) access=\(access.rawValue, privacy: .public)"
         )
-        // A revoked tap must be torn down, never re-armed. This tap is head-inserted at
-        // the HID level, so the system advances the whole event stream only once the
-        // callback replies — a tap the process is no longer trusted to own gets disabled
-        // again immediately, and re-arming it in a loop stalls every click and keypress
-        // on the machine while starving the main-loop poll that would call `stop()`.
-        //
-        // Platform: deleting Scriber's entry from the Accessibility list (rather
-        // than unticking it) while Scriber runs freezes every keypress and click on
-        // the machine for seconds to about a minute, until macOS times the tap out
-        // or Scriber quits. Nothing in the process changes to warn of it — measured
-        // on macOS 27.2 beta 2: `AXIsProcessTrusted`, both `CGPreflight…Access`
-        // calls, `CGEvent.tapIsEnabled`, a live AX query and a fresh tap all kept
-        // answering as before — so no guard here can see it coming. Reported to
-        // Apple as FB24936656. The deletion check in `MANUAL_CHECKS.md`
-        // re-measures it after each macOS update.
-        guard AXIsProcessTrusted() else {
+        // Tear down a revoked tap immediately; re-arming a head-inserted HID tap in a loop
+        // freezes system input. Deleting Scriber's privacy row while running still stalls input
+        // briefly on macOS 27 (FB24936656); see MANUAL_CHECKS.md.
+        guard access.isFull else {
             CGEvent.tapEnable(tap: eventTap, enable: false)
             onAvailabilityChanged?(false)
             // Deferred: `stop()` releases the CFMachPort whose callout is running now.

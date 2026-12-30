@@ -334,7 +334,7 @@ This shows the menu and what is in it. It proves nothing about menu-bar *behavio
 
 ### Simulated recovery
 
-Use the Debug app and the same `before_pid`/absolute-`APP_PATH`/guarded-`kill` pattern above. Launch with `--ui-testing --ui-testing-missing-permissions` to inspect missing-permission recovery without changing real macOS grants.
+Use the Debug app and the same `before_pid`/absolute-`APP_PATH`/guarded-`kill` pattern above. Launch with `--ui-testing --ui-testing-missing-permissions` to inspect missing-permission recovery without changing real macOS grants, or `--ui-testing --ui-testing-partial-accessibility` to inspect the macOS 27.3+ partial-access state (amber warning label, all-apps guidance, and **Open Settings** action) in Settings, Onboarding, and the main window banner.
 
 The toolbar warning lists both permissions, the pill's Review button activates Scriber and opens Settings on the Permissions tab, and focusing and leaving Scriber does not present a second unchanged pill or restart its dismissal timer.
 
