@@ -4,7 +4,6 @@ Work Scriber has committed to. Each item is a title and a link; the detail — t
 
 ## Upcoming
 
-- [ ] **Support macOS 27.3's System & App Protection Override and partial access.** ([Notion task](https://app.notion.com/p/440719370402817690a2ea2f87a0a779))
 - [ ] **Move `AppCoordinator` to `@Observable`.** ([Notion task](https://app.notion.com/p/3c3719370402812895e1faced1634f97))
 - [ ] **Give setup's flow one piece of state instead of fourteen.** ([Notion task](https://app.notion.com/p/3c37193704028104a1dad44d1de257e5))
 - [ ] **Share the ElevenLabs key field between setup and Settings.** ([Notion task](https://app.notion.com/p/3c371937040281578377f811f00a5492))
