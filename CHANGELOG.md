@@ -4,6 +4,10 @@ This file records intentionally identified Scriber releases and prerelease snaps
 
 ## Unreleased
 
+## 0.12.0 (build 417) — 2026-12-31
+
+Groq joins ElevenLabs as a second transcription provider, running OpenAI's Whisper with a Zero Data Retention option. Permission labels and checks now follow macOS 27 and 27.3 — including **System & App Protection Override**, partial per-app access detection, and an **Allow** button that opens System Settings directly.
+
 ### Added
 
 - **Dictate through Groq.** Scriber can now send your dictations to Groq, which runs OpenAI's Whisper, as well as to ElevenLabs. Setup asks which one you want, and describes both: ElevenLabs is the more accurate of the two and removes filler words, but trains on your recordings unless you switch that off; Whisper on Groq is slightly less accurate, never trains on your recordings, and can be set to keep none of them. Groq offers two models — **Whisper Large v3**, the more accurate, and **Whisper Large v3 Turbo**, faster and cheaper. Add a key for each under the new **Providers** tab in Settings, and switch between them with **Provider** on the Dictation tab. Keyterms, filler-word removal and the credits row stay ElevenLabs-only.
@@ -12,7 +16,7 @@ This file records intentionally identified Scriber releases and prerelease snaps
 ### Changed
 
 - **Settings' ElevenLabs tab is now Providers**, holding both keys.
-- **Permission labels follow macOS 27 and 27.3, and detect partial access.** Scriber now matches System Settings on every supported macOS: **System & App Protection Override** on macOS 27.3+, **Device Control and Data Access** on 27.0–27.2, and **Accessibility** on 26. On macOS 27.3+, Scriber checks for whole-Mac access rather than treating per-app access as ready — showing an amber **partial access** warning if only specific apps were allowed — and adds a short inline setup hint for the **+ → Recently Requested → Override System Protections** flow. Permission buttons now use a concise **Open Settings** label so long macOS 27 pane names never truncate.
+- **Permission labels follow macOS 27 and 27.3, and detect partial access.** Scriber now matches System Settings on every supported macOS: **System & App Protection Override** on macOS 27.3+, **Device Control and Data Access** on 27.0–27.2, and **Accessibility** on 26. On macOS 27.3+, Scriber checks for whole-Mac access rather than treating per-app access as ready — showing an amber **partial access** warning if only specific apps were allowed — adds a short inline setup hint for the **+ → Recently Requested → Override System Protections** flow, and opens System Settings directly when you press **Allow**. Permission buttons now use a concise **Open Settings** label so long macOS 27 pane names never truncate.
 - **New titles for setup's privacy step:** "Your voice, not their training data" with ElevenLabs, "Tell Groq to forget everything" with Groq.
 
 ## 0.11.0 (build 410) — 2026-12-15
