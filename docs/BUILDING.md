@@ -125,4 +125,4 @@ done
 
 ## First launch
 
-Onboarding asks for a transcription provider and its key, Microphone access, Accessibility access, the option to launch at login, and the other-audio-muting preference. Default shortcuts are Hold `Fn` and Hands-free `Fn-Space`. If macOS still performs a Globe/Fn action during shortcut testing, set that action to **Do Nothing** in System Settings.
+Onboarding asks for a transcription provider and its key, Microphone access, Accessibility access, the option to launch at login, and the other-audio-muting preference. The default dictation shortcut is `fn` — hold it to talk, or tap it once for hands-free dictation and press it again to stop. If macOS still performs a Globe/Fn action during shortcut testing, set that action to **Do Nothing** in System Settings.

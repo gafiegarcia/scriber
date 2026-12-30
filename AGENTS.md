@@ -13,7 +13,7 @@ A native macOS dictation app in Swift, SwiftUI and AppKit, built at the reposito
 
 Each fact lives in one of these. Docs describe the present; the history goes in commit messages. Cite code by symbol and file, as in `` `discardExpiredDictations` (`DictationHistoryMaintenance.swift`) ``, never by line number; `./scripts/check-docs.sh` checks citations.
 
-Skills in `.claude/skills/` are gitignored on purpose.
+Skills in `.agents/skills/` are gitignored on purpose.
 
 ## Checking a change
 
@@ -32,12 +32,4 @@ Skills in `.claude/skills/` are gitignored on purpose.
 
 ## Code comments
 
-An inline comment in Swift carries one of these tags, or isn't written:
-
-```swift
-// Platform: a macOS, SwiftUI or AppKit behaviour no API documents
-// Measured: a number, and what produced it
-// Do not: a mistake already made once
-// Legacy: what this guards against, and whether that state can still happen
-// Known and unfixed: a defect nobody plans to fix
-```
+Default to no comment; let clear naming and small functions carry the *what*. Write a comment (both `//` and `///`) only for a non-obvious *why*: an undocumented macOS, SwiftUI, AppKit, or API quirk; a measured constant; or a trap that looks tempting to "simplify" away. Keep it to 1–2 concise lines — no bug-history essays (those belong in commit messages) and no prose walls on `private` symbols. When touching an existing file, trim bloated legacy comments down to the real invariants.
