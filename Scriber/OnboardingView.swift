@@ -28,7 +28,7 @@ enum OnboardingStep: Int, CaseIterable, Comparable {
 struct OnboardingView: View {
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
 
     @State private var step: OnboardingStep = .welcome
     @State private var isAdvancing = true

@@ -127,7 +127,7 @@ struct WelcomeStep: View {
 // MARK: - 2 · Provider and key
 
 struct APIKeyStep: View {
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
     @Binding var apiKey: String
     @Binding var keyFeedback: KeySaveFeedback?
     @Binding var isChecking: Bool
@@ -270,7 +270,7 @@ struct APIKeyStep: View {
 }
 
 private struct ProviderChoiceCard: View {
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
     let provider: TranscriptionProvider
     let isSelected: Bool
     let choose: () -> Void
@@ -394,7 +394,7 @@ struct GroqDataUse: View {
 }
 
 struct DataUseStep: View {
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
     @Binding var showsGuide: Bool
 
     var body: some View {
@@ -550,7 +550,7 @@ struct DataUseGuideSheet: View {
 // MARK: - 4 · Permissions
 
 struct PermissionsStep: View {
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
     @Binding var signalObserved: Bool
     let skipTest: () -> Void
 
@@ -667,11 +667,12 @@ struct PermissionsStep: View {
 // MARK: - 6 · Keyboard shortcut
 
 struct ShortcutStep: View {
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
     @Binding var activeRecorderID: String?
     @Binding var isConfirmed: Bool
 
     var body: some View {
+        @Bindable var preferences = runtime.preferences
         OnboardingPage(
             title: "Your keyboard shortcut",
             subtitle: "Pick the key you will press to dictate, then press it once so Scriber knows it can see it."
@@ -688,8 +689,8 @@ struct ShortcutStep: View {
                     .padding(.vertical, 8)
                     Divider()
                     ShortcutPicker(
-                        chord: $runtime.preferences.dictationShortcut,
-                        customChord: $runtime.preferences.customShortcut,
+                        chord: $preferences.dictationShortcut,
+                        customChord: $preferences.customShortcut,
                         activeRecorderID: $activeRecorderID,
                         isEditable: !runtime.coordinator.phase.isBusy,
                         refusalResetToken: 0
@@ -704,7 +705,7 @@ struct ShortcutStep: View {
 // MARK: - 6 · Try it
 
 struct TryItStep: View {
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
     @Binding var text: String
     @FocusState private var isFocused: Bool
 
@@ -750,11 +751,12 @@ struct TryItStep: View {
 // MARK: - 7 · Done
 
 struct DoneStep: View {
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
     @Binding var launchAtLogin: Bool
     let error: String?
 
     var body: some View {
+        @Bindable var preferences = runtime.preferences
         OnboardingPage(
             title: "You're set! ✓",
             subtitle: "Tap **\(runtime.preferences.dictationShortcut.displayName)** in any app to dictate. Scriber lives in your menu bar, and Settings has the rest — including a way to run this setup again."
@@ -763,7 +765,7 @@ struct DoneStep: View {
                 OnboardingCard {
                     VStack(alignment: .leading, spacing: 10) {
                         MuteOtherAudioToggle(
-                            isOn: $runtime.preferences.muteOtherAudioWhileDictating,
+                            isOn: $preferences.muteOtherAudioWhileDictating,
                             requestAccess: { runtime.coordinator.requestOtherAudioAccess() }
                         ) { isOn in
                             Toggle("Mute other audio while dictating", isOn: isOn)

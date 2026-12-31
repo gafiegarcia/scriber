@@ -2,6 +2,7 @@ import AppKit
 @preconcurrency import AVFoundation
 import Combine
 import Foundation
+import Observation
 import SwiftData
 import os
 #if SWIFT_PACKAGE
@@ -36,8 +37,8 @@ enum ShortcutConfigurationCapture {
     static var isActive = false
 }
 
-@MainActor
-final class AppCoordinator: ObservableObject {
+@MainActor @Observable
+final class AppCoordinator {
     /// Slow fallback for permission changes macOS does not announce.
     private static let permissionPollInterval: TimeInterval = 5
 
@@ -68,34 +69,34 @@ final class AppCoordinator: ObservableObject {
         case onboarding
     }
 
-    @Published private(set) var phase: AppPhase = .idle
-    @Published private(set) var updateStep: UpdateFlowStep?
+    private(set) var phase: AppPhase = .idle
+    private(set) var updateStep: UpdateFlowStep?
     /// Separate from `phase`, which retains a notice value after auto-dismiss.
-    @Published private(set) var isPillPresented = false
-    var onUpdatePillAction: ((UpdatePillAction) -> Void)?
+    private(set) var isPillPresented = false
+    @ObservationIgnored var onUpdatePillAction: ((UpdatePillAction) -> Void)?
     /// Fires when a non-working update pill is dismissed, times out, or is replaced.
-    var onUpdatePillRetired: (() -> Void)?
-    @Published private(set) var accessibilityAccess: AccessibilityAccessState = AccessibilityTrust.current
+    @ObservationIgnored var onUpdatePillRetired: (() -> Void)?
+    private(set) var accessibilityAccess: AccessibilityAccessState = AccessibilityTrust.current
     var accessibilityGranted: Bool { accessibilityAccess.isFull }
-    @Published private(set) var microphoneGranted = AudioRecorder.microphoneAuthorized
-    @Published private(set) var microphonePermissionState = AudioRecorder.microphonePermissionState
-    @Published private(set) var launchAtLoginState = LaunchAtLoginService.state
-    @Published private(set) var audioInputDevices = AudioRecorder.availableInputDevices()
-    /// Deliberately not `@Published`: updates at 10 Hz and would re-render all coordinator observers.
+    private(set) var microphoneGranted = AudioRecorder.microphoneAuthorized
+    private(set) var microphonePermissionState = AudioRecorder.microphonePermissionState
+    private(set) var launchAtLoginState = LaunchAtLoginService.state
+    private(set) var audioInputDevices = AudioRecorder.availableInputDevices()
+    /// Stored separately so 10 Hz level updates only re-render the meter leaf view.
     let microphoneLevel = AudioLevelSource()
-    @Published private(set) var microphoneSignalDetected = false
-    @Published private(set) var microphoneTestError: String?
-    @Published private(set) var isMicrophoneTestRunning = false
-    @Published private(set) var shortcutMonitorAvailable = false
-    @Published private(set) var retryingRecordID: UUID?
-    @Published private(set) var subscriptionUsageUnavailable = false
-    @Published private(set) var isRefreshingSubscriptionUsage = false
-    @Published private(set) var subscriptionUsageError: String?
-    @Published private(set) var mainWindowRequest: MainWindowRequest?
-    private var settingsWindowOpener: (@MainActor () -> Void)?
-    @Published private(set) var otherAudioMuteStatus: OtherAudioMuteStatus?
-    private var pendingUnmute: Task<Void, Never>?
-    private var alertAwaitingUnmute = false
+    private(set) var microphoneSignalDetected = false
+    private(set) var microphoneTestError: String?
+    private(set) var isMicrophoneTestRunning = false
+    private(set) var shortcutMonitorAvailable = false
+    private(set) var retryingRecordID: UUID?
+    private(set) var subscriptionUsageUnavailable = false
+    private(set) var isRefreshingSubscriptionUsage = false
+    private(set) var subscriptionUsageError: String?
+    private(set) var mainWindowRequest: MainWindowRequest?
+    @ObservationIgnored private var settingsWindowOpener: (@MainActor () -> Void)?
+    private(set) var otherAudioMuteStatus: OtherAudioMuteStatus?
+    @ObservationIgnored private var pendingUnmute: Task<Void, Never>?
+    @ObservationIgnored private var alertAwaitingUnmute = false
 
     let preferences: Preferences
     let modelContext: ModelContext
@@ -108,7 +109,7 @@ final class AppCoordinator: ObservableObject {
     }
     private let recorder = AudioRecorder()
     /// Tracks requested recording state while a session is still opening and `phase` lags behind.
-    private var gate = RecordingStartGate()
+    @ObservationIgnored private var gate = RecordingStartGate()
     private let scribe = ScribeClient()
     private let paste = PasteService()
     /// Measurement only; delete with the delivery roadmap item.
@@ -116,18 +117,18 @@ final class AppCoordinator: ObservableObject {
     private let login = LaunchAtLoginService()
     private let pill = PillController()
     private let reachability = NetworkReachability()
-    private var reachabilityObserver: AnyCancellable?
+    @ObservationIgnored private var reachabilityObserver: AnyCancellable?
     private let shortcuts: GlobalShortcutService
     private let feedbackSounds: DictationFeedbackSoundPlaying
     private let otherAudioMuting: OtherAudioMuting
     private let historyMaintenance: DictationHistoryMaintenance
-    private var meterTask: Task<Void, Never>?
-    private var microphoneTestTask: Task<Void, Never>?
+    @ObservationIgnored private var meterTask: Task<Void, Never>?
+    @ObservationIgnored private var microphoneTestTask: Task<Void, Never>?
     /// Holds a zero-volume result that arrives before the session finishes opening.
-    private var pendingInputVolumeReading: InputVolumeReading?
-    private var refusesForZeroInputVolume = false
+    @ObservationIgnored private var pendingInputVolumeReading: InputVolumeReading?
+    @ObservationIgnored private var refusesForZeroInputVolume = false
     /// Non-nil when stopped at duration limit: transcript copies instead of pasting and skips the ending cue.
-    private var stoppedAtLimit: TimeInterval?
+    @ObservationIgnored private var stoppedAtLimit: TimeInterval?
 
     static let copiedInsteadOfPastingMessage = "Copied to clipboard instead of pasting"
 
@@ -144,8 +145,8 @@ final class AppCoordinator: ObservableObject {
         return RecordingLimit.maximumDuration
     }()
 
-    private var currentRecord: DictationRecord?
-    private var currentRecording: CompletedRecording?
+    @ObservationIgnored private var currentRecord: DictationRecord?
+    @ObservationIgnored private var currentRecording: CompletedRecording?
 
     /// In-memory parking slot for a billed request canceled after sending; lives only with its pill.
     private struct CanceledTranscription {
@@ -156,30 +157,30 @@ final class AppCoordinator: ObservableObject {
         var outcome: CanceledTranscriptionOutcome = .stillRunning
     }
 
-    private var canceledTranscription: CanceledTranscription?
+    @ObservationIgnored private var canceledTranscription: CanceledTranscription?
 
     /// Kept separate from `canceledTranscription` and as a set: dismissing the pill or starting
     /// a new run must not un-silence an older run still backing off.
-    private var silencedRuns: Set<Int> = []
+    @ObservationIgnored private var silencedRuns: Set<Int> = []
 
     private func silence(run: Int) {
         silencedRuns.insert(run)
     }
 
-    private var transcriptionRun = 0
+    @ObservationIgnored private var transcriptionRun = 0
 
     /// Authoritative in-flight run; `nil` even if `phase` is stale.
-    private var liveTranscriptionRun: Int?
+    @ObservationIgnored private var liveTranscriptionRun: Int?
 
-    private var liveTranscriptionDelivery: RetryDelivery?
+    @ObservationIgnored private var liveTranscriptionDelivery: RetryDelivery?
 
     private func isSilenced(run: Int) -> Bool {
         silencedRuns.contains(run)
     }
-    private var checkedStoredAPIKeyThisLaunch = false
-    @Published private(set) var checkingStoredAPIKeys: Set<TranscriptionProvider> = []
-    private var storedAPIKeyValidationTasks: [TranscriptionProvider: Task<Void, Never>] = [:]
-    private var credentialRevisions: [TranscriptionProvider: CredentialRevision] = [:]
+    @ObservationIgnored private var checkedStoredAPIKeyThisLaunch = false
+    private(set) var checkingStoredAPIKeys: Set<TranscriptionProvider> = []
+    @ObservationIgnored private var storedAPIKeyValidationTasks: [TranscriptionProvider: Task<Void, Never>] = [:]
+    @ObservationIgnored private var credentialRevisions: [TranscriptionProvider: CredentialRevision] = [:]
 
     func isCheckingStoredAPIKey(for provider: TranscriptionProvider) -> Bool {
         checkingStoredAPIKeys.contains(provider)
@@ -201,12 +202,12 @@ final class AppCoordinator: ObservableObject {
         if checking { checkingStoredAPIKeys.insert(provider) } else { checkingStoredAPIKeys.remove(provider) }
     }
     /// Distinct from `onboardingDismissed`, which Redo Setup clears.
-    private(set) var isRedoingSetup = false
-    private var permissionRecoveryPresentationPending = false
-    private var permissionRecoveryLaunchGate = PermissionRecoveryLaunchGate()
-    private var credentialRecoveryPresentationPending = false
-    private var lastObservedCredentialReadiness: CredentialReadiness = .ready
-    private var cancellables = Set<AnyCancellable>()
+    @ObservationIgnored private(set) var isRedoingSetup = false
+    @ObservationIgnored private var permissionRecoveryPresentationPending = false
+    @ObservationIgnored private var permissionRecoveryLaunchGate = PermissionRecoveryLaunchGate()
+    @ObservationIgnored private var credentialRecoveryPresentationPending = false
+    @ObservationIgnored private var lastObservedCredentialReadiness: CredentialReadiness = .ready
+    @ObservationIgnored private var cancellables = Set<AnyCancellable>()
 
     init(
         preferences: Preferences,
@@ -266,9 +267,9 @@ final class AppCoordinator: ObservableObject {
             self?.endDictationLosingItsInput(completed, deviceName: deviceName)
         }
 
-        preferences.$dictationShortcut
-            .sink { [weak self] chord in self?.shortcuts.update(dictation: chord) }
-            .store(in: &cancellables)
+        preferences.onDictationShortcutChanged = { [weak self] chord in
+            self?.shortcuts.update(dictation: chord)
+        }
 
         NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)
             .compactMap { $0.object as? NSWindow }
@@ -276,37 +277,25 @@ final class AppCoordinator: ObservableObject {
             .sink { [weak self] _ in self?.setSetupBeforeDictationStep(false) }
             .store(in: &cancellables)
 
-        // Derived inline because `@Published` emits on `willSet`, before the properties update.
-        Publishers.CombineLatest(preferences.$onboardingDismissed, preferences.$onboardingStep)
-            .map { dismissed, step in dismissed || step >= OnboardingStep.tryIt.rawValue }
-            .removeDuplicates()
-            .dropFirst()
-            .sink { [weak self] servicesEnabled in
-                Self.permissionLog.notice(
-                    "servicesEnabled: \(servicesEnabled, privacy: .public)"
-                )
-                self?.reconcileShortcutMonitor(servicesEnabled: servicesEnabled, source: .onboarding)
-            }
-            .store(in: &cancellables)
+        preferences.onServicesEnabledChanged = { [weak self] servicesEnabled in
+            Self.permissionLog.notice(
+                "servicesEnabled: \(servicesEnabled, privacy: .public)"
+            )
+            self?.reconcileShortcutMonitor(servicesEnabled: servicesEnabled, source: .onboarding)
+        }
 
-        preferences.$muteOtherAudioWhileDictating
-            .dropFirst()
-            .sink { [weak self] enabled in
-                guard let self else { return }
-                if enabled, case .recording = self.phase {
-                    self.beginOtherAudioMuting()
-                } else if !enabled {
-                    self.restoreOtherAudio()
-                }
+        preferences.onMuteOtherAudioChanged = { [weak self] enabled in
+            guard let self else { return }
+            if enabled, case .recording = self.phase {
+                self.beginOtherAudioMuting()
+            } else if !enabled {
+                self.restoreOtherAudio()
             }
-            .store(in: &cancellables)
+        }
 
-        preferences.$playDictationFeedbackSounds
-            .dropFirst()
-            .sink { [weak self] enabled in
-                if !enabled { self?.feedbackSounds.stop() }
-            }
-            .store(in: &cancellables)
+        preferences.onPlayFeedbackSoundsChanged = { [weak self] enabled in
+            if !enabled { self?.feedbackSounds.stop() }
+        }
 
         NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
             .sink { [weak self] _ in self?.restoreOtherAudioBeforeTerminating() }
@@ -382,13 +371,9 @@ final class AppCoordinator: ObservableObject {
         }
         .store(in: &cancellables)
 
-        preferences.$retainedAudioRetention
-            .dropFirst()
-            .sink { [weak self] retention in
-                // Use emitted value: `@Published` fires on `willSet`, before the property updates.
-                self?.discardExpiredDictations(keptFor: retention)
-            }
-            .store(in: &cancellables)
+        preferences.onRetainedAudioRetentionChanged = { [weak self] retention in
+            self?.discardExpiredDictations(keptFor: retention)
+        }
 
         if persistenceAvailable, servicesAllowed {
             // Undo does not survive relaunch, so held audio is unreachable now.
@@ -512,7 +497,7 @@ final class AppCoordinator: ObservableObject {
             microphonePermissionState = microphoneGranted ? .allowed : .denied
         } else {
             // Assign only on change: the poll runs on `.common` during menu tracking, and a no-op
-            // `@Published` write makes SwiftUI reinstall the main menu, dropping AppKit Window items.
+            // write still notifies Observation subscribers.
             let access = AccessibilityTrust.current
             if accessibilityAccess != access {
                 accessibilityAccess = access
@@ -631,10 +616,10 @@ final class AppCoordinator: ObservableObject {
         Self.openInSystemSettings(url)
     }
 
-    @Published private(set) var inputVolumeReading: InputVolumeReading = .unknown
+    private(set) var inputVolumeReading: InputVolumeReading = .unknown
     private let inputVolumeMonitor = InputVolumeMonitor()
     /// Tracks caller intent separately from `isMicrophoneTestRunning` so leaving zero volume reopens it.
-    private var microphoneTestRequested = false
+    @ObservationIgnored private var microphoneTestRequested = false
 
     func beginWatchingInputVolume() {
         inputVolumeMonitor.onChange = { [weak self] reading in
@@ -1013,7 +998,6 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    /// Takes `servicesEnabled` explicitly because `@Published` subscribers fire on `willSet`.
     private func reconcileShortcutMonitor(servicesEnabled: Bool, source: PermissionRefreshSource) {
         if shortcutMonitoringAllowed, accessibilityGranted, servicesEnabled {
             if !shortcutMonitorAvailable {
@@ -1052,7 +1036,7 @@ final class AppCoordinator: ObservableObject {
     }
 
     /// Bumped only on restart (not resume) so SwiftUI rebuilds the reused `Window` scene.
-    @Published private(set) var setupRunToken = 0
+    private(set) var setupRunToken = 0
 
     func startHandsFreeFromMenu() {
         guard preferences.servicesEnabled else { return }
@@ -2159,11 +2143,11 @@ final class AppCoordinator: ObservableObject {
     }
 
     /// Stamped at press: cancellation thresholds cannot read `phase`, whose elapsed freezes during metering.
-    private var recordingStartedAt: Date?
+    @ObservationIgnored private var recordingStartedAt: Date?
 
-    private var lastShortcutPressAt: ContinuousClock.Instant?
+    @ObservationIgnored private var lastShortcutPressAt: ContinuousClock.Instant?
 
-    private var isDeliveringTranscript = false
+    @ObservationIgnored private var isDeliveringTranscript = false
 
     private var elapsedSincePress: TimeInterval {
         guard let recordingStartedAt else { return 0 }

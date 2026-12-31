@@ -1,19 +1,24 @@
 import AppKit
 import Combine
+import Observation
 import os
 import Sparkle
 
 /// Sparkle user driver and delegate; suppresses Sparkle's UI and decides when
 /// verified updates may install.
-@MainActor
-final class SoftwareUpdater: NSObject, ObservableObject {
-    @Published private(set) var offer: UpdateOffer = .none
-    @Published private(set) var isChecking = false
-    @Published private(set) var checkError: String?
+@MainActor @Observable
+final class SoftwareUpdater: NSObject {
+    private(set) var offer: UpdateOffer = .none
+    private(set) var isChecking = false
+    private(set) var checkError: String?
     /// Active user-initiated menu update flow shown by the pill.
-    @Published private(set) var flow: UpdateFlowStep?
+    private(set) var flow: UpdateFlowStep? {
+        didSet { onFlowChanged?(flow) }
+    }
     /// Mirrors `SPUUpdater.canCheckForUpdates` (false during background downloads).
-    @Published private(set) var canCheck = false
+    private(set) var canCheck = false
+
+    @ObservationIgnored var onFlowChanged: ((UpdateFlowStep?) -> Void)?
 
     private static let log = Logger(subsystem: "com.gafiegarcia.scriber", category: "updates")
     private static let checkInterval: TimeInterval = 60 * 60 * 24
@@ -21,20 +26,20 @@ final class SoftwareUpdater: NSObject, ObservableObject {
 
     private let preferences: Preferences
     private let dictationWorkInFlight: () -> Bool
-    private var updater: SPUUpdater?
-    private var cancellables = Set<AnyCancellable>()
+    @ObservationIgnored private var updater: SPUUpdater?
+    @ObservationIgnored private var cancellables = Set<AnyCancellable>()
 
     /// Cached because `showReady(toInstallAndRelaunch:)` does not pass the appcast item.
-    private var sessionUpdate: StagedUpdate?
-    private var installRequested = false
-    private var installsAtLaunch = false
-    private var immediateInstall: (() -> Void)?
-    private var waitingInstall: (lockBound: Bool, action: () -> Void)?
-    private var waitTimer: Timer?
-    private var screenLocked = false
-    private var informationOnlyURL: URL?
+    @ObservationIgnored private var sessionUpdate: StagedUpdate?
+    @ObservationIgnored private var installRequested = false
+    @ObservationIgnored private var installsAtLaunch = false
+    @ObservationIgnored private var immediateInstall: (() -> Void)?
+    @ObservationIgnored private var waitingInstall: (lockBound: Bool, action: () -> Void)?
+    @ObservationIgnored private var waitTimer: Timer?
+    @ObservationIgnored private var screenLocked = false
+    @ObservationIgnored private var informationOnlyURL: URL?
     /// Downloads then stops at Ready regardless of `automaticallyUpdate`.
-    private var flowStagesDownload = false
+    @ObservationIgnored private var flowStagesDownload = false
 
     init(preferences: Preferences, dictationWorkInFlight: @escaping () -> Bool) {
         self.preferences = preferences
@@ -62,11 +67,9 @@ final class SoftwareUpdater: NSObject, ObservableObject {
             .sink { [weak self] value in self?.canCheck = value }
             .store(in: &cancellables)
 
-        preferences.$automaticallyUpdate
-            .dropFirst()
-            .removeDuplicates()
-            .sink { [weak self] isOn in self?.automaticallyUpdateChanged(isOn) }
-            .store(in: &cancellables)
+        preferences.onAutomaticallyUpdateChanged = { [weak self] isOn in
+            self?.automaticallyUpdateChanged(isOn)
+        }
 
         // Platform: undocumented notifications; the only lock-screen signal on macOS.
         DistributedNotificationCenter.default()

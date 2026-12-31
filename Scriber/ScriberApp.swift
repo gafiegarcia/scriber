@@ -1,5 +1,5 @@
 import AppKit
-import Combine
+import Observation
 import os
 import SwiftData
 import SwiftUI
@@ -213,18 +213,60 @@ final class SceneOpeners {
 }
 
 private struct MenuBarLabel: View {
-    let image: NSImage
-    let accessibilityLabel: String
+    let runtime: AppRuntime
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Image(nsImage: image)
-            .accessibilityLabel(accessibilityLabel)
+        Image(nsImage: needsAttention ? Self.warningImage : Self.markImage)
+            .accessibilityLabel(needsAttention ? "Scriber needs attention" : "Scriber")
             .task {
                 SceneOpeners.shared.openMainWindow = { openWindow(id: "main") }
                 SceneOpeners.shared.openOnboardingWindow = { openWindow(id: "onboarding") }
                 SceneOpeners.shared.openSettingsWindow = { openWindow(id: "settings") }
             }
+    }
+
+    private var needsAttention: Bool {
+        guard runtime.preferences.onboardingDismissed else { return false }
+        return !runtime.coordinator.permissionReadiness.isReady
+            || !runtime.coordinator.credentialReadiness.isReady
+    }
+
+    /// Tall narrow mark reads oversized at 17pt; 15pt balances it in the bar.
+    private static let menuBarIconHeight: CGFloat = 15
+
+    /// Menu bar items measure `NSImage.size` (asset is 414×602), not SwiftUI frames;
+    /// preserve aspect ratio fractionally so the vector re-rasterizes crisply.
+    private static func menuBarImage(_ image: NSImage) -> NSImage {
+        let ratio = image.size.height > 0 ? image.size.width / image.size.height : 1
+        image.size = NSSize(
+            width: menuBarIconHeight * ratio,
+            height: menuBarIconHeight
+        )
+        image.isTemplate = true
+        return image
+    }
+
+    private static let markImage: NSImage = menuBarImage(NSImage(resource: .menuBarIcon))
+
+    /// Matches mark height so the icon does not jump vertically when attention state flips.
+    private static let warningImage: NSImage = menuBarImage(
+        NSImage(
+            systemSymbolName: "exclamationmark.circle",
+            accessibilityDescription: "Scriber needs attention"
+        ) ?? NSImage(resource: .menuBarIcon)
+    )
+}
+
+private struct OnboardingSceneContent: View {
+    let runtime: AppRuntime
+
+    var body: some View {
+        OnboardingView()
+            // Re-ordered scenes retain state and skip `onAppear`; bumping the token forces
+            // a fresh flow on restart without affecting resume.
+            .id(runtime.coordinator.setupRunToken)
+            .environment(runtime)
     }
 }
 
@@ -305,13 +347,12 @@ private enum DictationHistoryStore {
     }
 }
 
-@MainActor
-final class AppRuntime: ObservableObject {
+@MainActor @Observable
+final class AppRuntime {
     let container: ModelContainer
-    var preferences: Preferences
+    let preferences: Preferences
     let coordinator: AppCoordinator
     let softwareUpdater: SoftwareUpdater
-    private var cancellables = Set<AnyCancellable>()
 
     init() {
         let isUITesting = AppLaunchConfiguration.isUITesting
@@ -369,10 +410,9 @@ final class AppRuntime: ObservableObject {
             dictationWorkInFlight: { [coordinator] in coordinator.blocksUpdate }
         )
         self.softwareUpdater = softwareUpdater
-        // Platform: `$flow` emits the new value before the property updates; pass it directly.
-        softwareUpdater.$flow
-            .sink { [weak coordinator] step in coordinator?.presentUpdateStep(step) }
-            .store(in: &cancellables)
+        softwareUpdater.onFlowChanged = { [weak coordinator] step in
+            coordinator?.presentUpdateStep(step)
+        }
         coordinator.onUpdatePillRetired = { [weak softwareUpdater] in softwareUpdater?.endFlow() }
         coordinator.onUpdatePillAction = { [weak softwareUpdater] action in
             guard let softwareUpdater else { return }
@@ -421,18 +461,7 @@ final class AppRuntime: ObservableObject {
             }
 #endif
         }
-        // Nested ObservableObjects don't forward changes; known and unfixed: forwarding
-        // invalidates the `App` body, reinstalling the main menu and pruning Window items.
-        preferences.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
-        coordinator.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
-        softwareUpdater.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
-        // Defer one turn: presenting the recovery pill inside `@StateObject` init
+        // Defer one turn: presenting the recovery pill inside `@State` init
         // triggers a nested render and AttributeGraph abort when permissions are missing.
         if !isUITesting {
             Task { @MainActor [coordinator] in coordinator.startServices() }
@@ -463,12 +492,12 @@ struct CheckForUpdatesCommands: Commands {
 @main
 struct ScriberApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var runtime = AppRuntime()
+    @State private var runtime = AppRuntime()
 
     var body: some Scene {
         Window("Scriber", id: "main") {
             MainWindowView()
-                .environmentObject(runtime)
+                .environment(runtime)
                 .modelContainer(runtime.container)
                 .task { await promoteApplicationForVisibleWindow(isStartupWindow: true) }
         }
@@ -502,7 +531,7 @@ struct ScriberApp: App {
             SettingsView(
                 onShortcutConfigurationCaptureChanged: runtime.coordinator.setShortcutConfigurationCaptureActive
             )
-            .environmentObject(runtime)
+            .environment(runtime)
             .modelContainer(runtime.container)
             .task { await promoteApplicationForVisibleWindow() }
         }
@@ -537,11 +566,7 @@ struct ScriberApp: App {
         }
 
         Window("Set Up Scriber", id: AppWindowIdentity.onboardingSceneID) {
-            OnboardingView()
-                // Re-ordered scenes retain state and skip `onAppear`; bumping the token forces
-                // a fresh flow on restart without affecting resume.
-                .id(runtime.coordinator.setupRunToken)
-                .environmentObject(runtime)
+            OnboardingSceneContent(runtime: runtime)
                 .modelContainer(runtime.container)
                 .task { await promoteApplicationForVisibleWindow() }
         }
@@ -576,49 +601,11 @@ struct ScriberApp: App {
             )
         ) {
             MenuBarContent()
-                .environmentObject(runtime)
+                .environment(runtime)
                 .modelContainer(runtime.container)
         } label: {
-            menuBarLabel
+            MenuBarLabel(runtime: runtime)
         }
-    }
-
-    private var menuBarLabel: some View {
-        MenuBarLabel(
-            image: needsAttention ? Self.warningImage : Self.markImage,
-            accessibilityLabel: needsAttention ? "Scriber needs attention" : "Scriber"
-        )
-    }
-
-    /// Tall narrow mark reads oversized at 17pt; 15pt balances it in the bar.
-    private static let menuBarIconHeight: CGFloat = 15
-
-    /// Menu bar items measure `NSImage.size` (asset is 414×602), not SwiftUI frames;
-    /// preserve aspect ratio fractionally so the vector re-rasterizes crisply.
-    private static func menuBarImage(_ image: NSImage) -> NSImage {
-        let ratio = image.size.height > 0 ? image.size.width / image.size.height : 1
-        image.size = NSSize(
-            width: menuBarIconHeight * ratio,
-            height: menuBarIconHeight
-        )
-        image.isTemplate = true
-        return image
-    }
-
-    private static let markImage: NSImage = menuBarImage(NSImage(resource: .menuBarIcon))
-
-    /// Matches mark height so the icon does not jump vertically when attention state flips.
-    private static let warningImage: NSImage = menuBarImage(
-        NSImage(
-            systemSymbolName: "exclamationmark.circle",
-            accessibilityDescription: "Scriber needs attention"
-        ) ?? NSImage(resource: .menuBarIcon)
-    )
-
-    private var needsAttention: Bool {
-        guard runtime.preferences.onboardingDismissed else { return false }
-        return !runtime.coordinator.permissionReadiness.isReady
-            || !runtime.coordinator.credentialReadiness.isReady
     }
 
     private func closeAllNormalWindows() {

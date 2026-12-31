@@ -7,7 +7,7 @@ import ScriberCore
 
 struct MainWindowView: View {
     @Environment(\.openWindow) private var openWindow
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
     @Query(sort: \DictationRecord.createdAt, order: .reverse) private var records: [DictationRecord]
     @State private var workspace: Workspace = .dictation
     @State private var searchQuery = ""
@@ -236,7 +236,7 @@ private struct RecoveryConditionsPopover: View {
 
 struct MenuBarContent: View {
     @Environment(\.openWindow) private var openWindow
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
 
     @Query(MenuBarContent.recentDictationsFetch) private var recentDictations: [DictationRecord]
 

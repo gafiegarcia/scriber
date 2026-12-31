@@ -1,11 +1,11 @@
-import Combine
 import Foundation
+import Observation
 #if SWIFT_PACKAGE
 import ScriberCore
 #endif
 
-@MainActor
-final class Preferences: ObservableObject {
+@MainActor @Observable
+final class Preferences {
     private enum Keys {
         /// Legacy: keep unprefixed ElevenLabs keys for existing installs.
         static let apiKeyConfigured = "apiKeyConfigured"
@@ -48,57 +48,98 @@ final class Preferences: ObservableObject {
         static let legacyAvailableUpdate = "availableUpdate"
     }
 
-    private let defaults: UserDefaults
-    private let encoder = JSONEncoder()
-    private let decoder = JSONDecoder()
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let encoder = JSONEncoder()
+    @ObservationIgnored private let decoder = JSONDecoder()
+    @ObservationIgnored private var lastServicesEnabled = false
 
-    @Published var elevenLabsKeyConfigured: Bool { didSet { defaults.set(elevenLabsKeyConfigured, forKey: Keys.apiKeyConfigured) } }
-    @Published var elevenLabsKeyValidity: APIKeyValidity { didSet { defaults.set(elevenLabsKeyValidity.rawValue, forKey: Keys.apiKeyValidity) } }
-    @Published var groqKeyConfigured: Bool { didSet { defaults.set(groqKeyConfigured, forKey: Keys.groqAPIKeyConfigured) } }
-    @Published var groqKeyValidity: APIKeyValidity { didSet { defaults.set(groqKeyValidity.rawValue, forKey: Keys.groqAPIKeyValidity) } }
-    @Published var transcriptionProvider: TranscriptionProvider {
+    @ObservationIgnored var onDictationShortcutChanged: ((ShortcutChord) -> Void)?
+    @ObservationIgnored var onServicesEnabledChanged: ((Bool) -> Void)?
+    @ObservationIgnored var onMuteOtherAudioChanged: ((Bool) -> Void)?
+    @ObservationIgnored var onPlayFeedbackSoundsChanged: ((Bool) -> Void)?
+    @ObservationIgnored var onRetainedAudioRetentionChanged: ((RetainedAudioRetention) -> Void)?
+    @ObservationIgnored var onAutomaticallyUpdateChanged: ((Bool) -> Void)?
+
+    var elevenLabsKeyConfigured: Bool { didSet { defaults.set(elevenLabsKeyConfigured, forKey: Keys.apiKeyConfigured) } }
+    var elevenLabsKeyValidity: APIKeyValidity { didSet { defaults.set(elevenLabsKeyValidity.rawValue, forKey: Keys.apiKeyValidity) } }
+    var groqKeyConfigured: Bool { didSet { defaults.set(groqKeyConfigured, forKey: Keys.groqAPIKeyConfigured) } }
+    var groqKeyValidity: APIKeyValidity { didSet { defaults.set(groqKeyValidity.rawValue, forKey: Keys.groqAPIKeyValidity) } }
+    var transcriptionProvider: TranscriptionProvider {
         didSet { defaults.set(transcriptionProvider.rawValue, forKey: Keys.transcriptionProvider) }
     }
-    @Published var groqModel: TranscriptionModel { didSet { defaults.set(groqModel.rawValue, forKey: Keys.groqModel) } }
-    @Published var subscriptionUsage: ElevenLabsSubscriptionUsage? { didSet { save(subscriptionUsage, key: Keys.subscriptionUsage) } }
-    @Published var apiCreditsExhausted: Bool { didSet { defaults.set(apiCreditsExhausted, forKey: Keys.apiCreditsExhausted) } }
-    @Published var dictationShortcut: ShortcutChord { didSet { save(dictationShortcut, key: Keys.dictationShortcut) } }
-    @Published var customShortcut: ShortcutChord? { didSet { save(customShortcut, key: Keys.customShortcut) } }
-    @Published var languageCode: String { didSet { defaults.set(languageCode, forKey: Keys.languageCode) } }
-    @Published var noVerbatim: Bool { didSet { defaults.set(noVerbatim, forKey: Keys.noVerbatim) } }
-    @Published var keyterms: [String] { didSet { save(keyterms, key: Keys.keyterms) } }
-    @Published var onboardingDismissed: Bool { didSet { defaults.set(onboardingDismissed, forKey: Keys.onboardingDismissed) } }
-    @Published var onboardingStep: Int { didSet { defaults.set(onboardingStep, forKey: Keys.onboardingStep) } }
+    var groqModel: TranscriptionModel { didSet { defaults.set(groqModel.rawValue, forKey: Keys.groqModel) } }
+    var subscriptionUsage: ElevenLabsSubscriptionUsage? { didSet { save(subscriptionUsage, key: Keys.subscriptionUsage) } }
+    var apiCreditsExhausted: Bool { didSet { defaults.set(apiCreditsExhausted, forKey: Keys.apiCreditsExhausted) } }
+    var dictationShortcut: ShortcutChord {
+        didSet {
+            save(dictationShortcut, key: Keys.dictationShortcut)
+            if dictationShortcut != oldValue { onDictationShortcutChanged?(dictationShortcut) }
+        }
+    }
+    var customShortcut: ShortcutChord? { didSet { save(customShortcut, key: Keys.customShortcut) } }
+    var languageCode: String { didSet { defaults.set(languageCode, forKey: Keys.languageCode) } }
+    var noVerbatim: Bool { didSet { defaults.set(noVerbatim, forKey: Keys.noVerbatim) } }
+    var keyterms: [String] { didSet { save(keyterms, key: Keys.keyterms) } }
+    var onboardingDismissed: Bool {
+        didSet {
+            defaults.set(onboardingDismissed, forKey: Keys.onboardingDismissed)
+            notifyServicesEnabledIfChanged()
+        }
+    }
+    var onboardingStep: Int {
+        didSet {
+            defaults.set(onboardingStep, forKey: Keys.onboardingStep)
+            notifyServicesEnabledIfChanged()
+        }
+    }
 
     /// Derived separately from `onboardingDismissed` so Try it enables dictation without marking setup finished.
     var servicesEnabled: Bool {
         onboardingDismissed || onboardingStep >= OnboardingStep.tryIt.rawValue
     }
-    @Published var startInBackground: Bool { didSet { defaults.set(startInBackground, forKey: Keys.startInBackground) } }
-    @Published var showInMenuBar: Bool { didSet { defaults.set(showInMenuBar, forKey: Keys.showInMenuBar) } }
-    @Published var showAppInDock: Bool {
+    var startInBackground: Bool { didSet { defaults.set(startInBackground, forKey: Keys.startInBackground) } }
+    var showInMenuBar: Bool { didSet { defaults.set(showInMenuBar, forKey: Keys.showInMenuBar) } }
+    var showAppInDock: Bool {
         didSet {
             defaults.set(showAppInDock, forKey: Keys.showAppInDock)
             NotificationCenter.default.post(name: .showAppInDockDidChange, object: showAppInDock)
         }
     }
-    @Published var audioInputSelection: AudioInputSelection { didSet { save(audioInputSelection, key: Keys.audioInputSelection) } }
-    @Published var playDictationFeedbackSounds: Bool {
-        didSet { defaults.set(playDictationFeedbackSounds, forKey: Keys.playDictationFeedbackSounds) }
+    var audioInputSelection: AudioInputSelection { didSet { save(audioInputSelection, key: Keys.audioInputSelection) } }
+    var playDictationFeedbackSounds: Bool {
+        didSet {
+            defaults.set(playDictationFeedbackSounds, forKey: Keys.playDictationFeedbackSounds)
+            if playDictationFeedbackSounds != oldValue {
+                onPlayFeedbackSoundsChanged?(playDictationFeedbackSounds)
+            }
+        }
     }
-    @Published var muteOtherAudioWhileDictating: Bool {
-        didSet { defaults.set(muteOtherAudioWhileDictating, forKey: Keys.muteOtherAudioWhileDictating) }
+    var muteOtherAudioWhileDictating: Bool {
+        didSet {
+            defaults.set(muteOtherAudioWhileDictating, forKey: Keys.muteOtherAudioWhileDictating)
+            if muteOtherAudioWhileDictating != oldValue {
+                onMuteOtherAudioChanged?(muteOtherAudioWhileDictating)
+            }
+        }
     }
-    @Published var retainedAudioRetention: RetainedAudioRetention {
-        didSet { defaults.set(retainedAudioRetention.rawValue, forKey: Keys.retainedAudioRetention) }
+    var retainedAudioRetention: RetainedAudioRetention {
+        didSet {
+            defaults.set(retainedAudioRetention.rawValue, forKey: Keys.retainedAudioRetention)
+            if retainedAudioRetention != oldValue {
+                onRetainedAudioRetentionChanged?(retainedAudioRetention)
+            }
+        }
     }
-    @Published var automaticallyUpdate: Bool {
-        didSet { defaults.set(automaticallyUpdate, forKey: Keys.automaticallyUpdate) }
+    var automaticallyUpdate: Bool {
+        didSet {
+            defaults.set(automaticallyUpdate, forKey: Keys.automaticallyUpdate)
+            if automaticallyUpdate != oldValue { onAutomaticallyUpdateChanged?(automaticallyUpdate) }
+        }
     }
-    @Published var lastUpdateCheck: Date? { didSet { defaults.set(lastUpdateCheck, forKey: Keys.lastUpdateCheck) } }
-    @Published var stagedUpdate: StagedUpdate? { didSet { save(stagedUpdate, key: Keys.stagedUpdate) } }
-    @Published var recentUpdate: RecentUpdate? { didSet { save(recentUpdate, key: Keys.recentUpdate) } }
-    @Published var acknowledgedRecentUpdate: String? {
+    var lastUpdateCheck: Date? { didSet { defaults.set(lastUpdateCheck, forKey: Keys.lastUpdateCheck) } }
+    var stagedUpdate: StagedUpdate? { didSet { save(stagedUpdate, key: Keys.stagedUpdate) } }
+    var recentUpdate: RecentUpdate? { didSet { save(recentUpdate, key: Keys.recentUpdate) } }
+    var acknowledgedRecentUpdate: String? {
         didSet { defaults.set(acknowledgedRecentUpdate, forKey: Keys.acknowledgedRecentUpdate) }
     }
     var updateRelaunch: UpdateRelaunch? {
@@ -182,6 +223,14 @@ final class Preferences: ObservableObject {
         if defaults.object(forKey: Keys.dictationShortcut) == nil || dictationShortcut != storedDictation {
             save(dictationShortcut, key: Keys.dictationShortcut)
         }
+        lastServicesEnabled = onboardingDismissed || onboardingStep >= OnboardingStep.tryIt.rawValue
+    }
+
+    private func notifyServicesEnabledIfChanged() {
+        let enabled = servicesEnabled
+        guard enabled != lastServicesEnabled else { return }
+        lastServicesEnabled = enabled
+        onServicesEnabledChanged?(enabled)
     }
 
     // MARK: Credentials, one per provider

@@ -162,7 +162,7 @@ private struct DictationHistorySection: Identifiable {
 }
 
 private struct DictationHistoryRow: View {
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
     @Bindable var record: DictationRecord
     @Binding var isExpanded: Bool
     @EnvironmentObject private var toasts: ToastPresenter

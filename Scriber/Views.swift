@@ -190,7 +190,7 @@ private struct SettingsPageActions<Content: View>: View {
 }
 
 struct SettingsView: View {
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
     let onShortcutConfigurationCaptureChanged: (Bool) -> Void
     @State private var selectedTab: SettingsTab = .general
     /// Owned here so leaving the General tab can revoke the recorder's local key monitor.
@@ -293,7 +293,7 @@ struct SettingsView: View {
         guard let request else { return }
         if let tab = request.destination.settingsTab { selectedTab = tab }
         if request.destination == .apiKey { pendingKeyFieldFocus = runtime.preferences.transcriptionProvider }
-        // Defer one turn so clearing `@Published` state does not mutate during this view's update (AttributeGraph abort).
+        // Defer one turn so clearing observable state does not mutate during this view's update (AttributeGraph abort).
         Task { @MainActor in runtime.coordinator.consumeMainWindowRequest() }
     }
 }
@@ -301,7 +301,7 @@ struct SettingsView: View {
 private struct GeneralSettingsPane: View {
     private static let issuesURL = URL(string: "https://github.com/gafiegarcia/scriber/issues/new")
 
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
     @Environment(\.openWindow) private var openWindow
     @Binding var activeShortcutRecorderID: String?
     let refusalResetToken: Int
@@ -311,6 +311,7 @@ private struct GeneralSettingsPane: View {
     @State private var launchAtLoginRefused = false
 
     var body: some View {
+        @Bindable var preferences = runtime.preferences
         SettingsPane(accessibilityIdentifier: "settings-general-pane") {
             Section {
                 VStack(alignment: .leading, spacing: SettingsPaneLayout.nestedSettingGap) {
@@ -341,7 +342,7 @@ private struct GeneralSettingsPane: View {
                     SettingsToggle(
                         "Start in the background",
                         caption: "Only applies when macOS starts Scriber at login. Opening Scriber yourself always shows the window.",
-                        isOn: $runtime.preferences.startInBackground
+                        isOn: $preferences.startInBackground
                     )
                     .accessibilityIdentifier("start-in-background-toggle")
                     // `.disabled` keeps the accent color on an "on" switch; drain the tint explicitly.
@@ -356,14 +357,14 @@ private struct GeneralSettingsPane: View {
                 .onChange(of: runtime.coordinator.launchAtLoginState) { _, state in
                     if state.isOn { launchAtLoginRefused = false }
                 }
-                Toggle("Show in menu bar", isOn: $runtime.preferences.showInMenuBar)
-                Toggle("Show in Dock", isOn: $runtime.preferences.showAppInDock)
+                Toggle("Show in menu bar", isOn: $preferences.showInMenuBar)
+                Toggle("Show in Dock", isOn: $preferences.showAppInDock)
                     .accessibilityIdentifier("show-app-in-dock-toggle")
             }
             Section {
                 ShortcutPicker(
-                    chord: $runtime.preferences.dictationShortcut,
-                    customChord: $runtime.preferences.customShortcut,
+                    chord: $preferences.dictationShortcut,
+                    customChord: $preferences.customShortcut,
                     activeRecorderID: $activeShortcutRecorderID,
                     isEditable: !runtime.coordinator.phase.isBusy,
                     refusalResetToken: refusalResetToken
@@ -427,7 +428,7 @@ private struct GeneralSettingsPane: View {
                 SettingsToggle(
                     "Automatically update",
                     caption: "Scriber asks GitHub once a day for a newer version. When this is on, it downloads the update and installs it the next time your Mac locks or Scriber quits. When it is off, Scriber asks first.",
-                    isOn: $runtime.preferences.automaticallyUpdate
+                    isOn: $preferences.automaticallyUpdate
                 )
                 .accessibilityIdentifier("automatically-update-toggle")
             } header: {
@@ -514,7 +515,7 @@ private struct GeneralSettingsPane: View {
 }
 
 private struct DictationSettingsPane: View {
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
     @Environment(\.modelContext) private var modelContext
     let onConfigureProviders: () -> Void
     @State private var newKeyterm = ""
@@ -536,18 +537,19 @@ private struct DictationSettingsPane: View {
     }
 
     var body: some View {
+        @Bindable var preferences = runtime.preferences
         SettingsPane(accessibilityIdentifier: "settings-dictation-pane") {
             Section {
                 providerSetting
             }
             Section {
-                Picker("Language", selection: $runtime.preferences.languageCode) {
+                Picker("Language", selection: $preferences.languageCode) {
                     Text("Automatic").tag("auto")
                     Text("English").tag("en")
                     Text("Indonesian").tag("id")
                 }
                 if provider.removesFillerWords {
-                    Toggle("Remove filler words and false starts", isOn: $runtime.preferences.noVerbatim)
+                    Toggle("Remove filler words and false starts", isOn: $preferences.noVerbatim)
                 } else {
                     SettingsToggle(
                         "Remove filler words and false starts",
@@ -609,7 +611,7 @@ private struct DictationSettingsPane: View {
                 }
             }
             Section {
-                Picker(selection: $runtime.preferences.retainedAudioRetention) {
+                Picker(selection: $preferences.retainedAudioRetention) {
                     ForEach(RetainedAudioRetention.allCases, id: \.self) { retention in
                         Text(retention.label).tag(retention)
                     }
@@ -651,7 +653,8 @@ private struct DictationSettingsPane: View {
     }
 
     private var providerSetting: some View {
-        VStack(alignment: .leading, spacing: SettingsPaneLayout.nestedSettingGap) {
+        @Bindable var preferences = runtime.preferences
+        return VStack(alignment: .leading, spacing: SettingsPaneLayout.nestedSettingGap) {
             Picker(selection: Binding(
                 get: { provider },
                 set: { runtime.coordinator.selectTranscriptionProvider($0) }
@@ -666,7 +669,7 @@ private struct DictationSettingsPane: View {
             }
             .accessibilityIdentifier("transcription-provider")
             if provider.models.count > 1 {
-                Picker(selection: $runtime.preferences.groqModel) {
+                Picker(selection: $preferences.groqModel) {
                     ForEach(provider.models) { model in
                         Text(model == provider.recommendedModel ? "\(model.displayName) (Recommended)" : model.displayName)
                             .tag(model)
@@ -753,9 +756,10 @@ private struct KeytermsCard: View {
 }
 
 private struct SoundSettingsPane: View {
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
 
     var body: some View {
+        @Bindable var preferences = runtime.preferences
         SettingsPane(accessibilityIdentifier: "settings-sound-pane") {
             Section {
                 MicrophonePicker()
@@ -818,12 +822,12 @@ private struct SoundSettingsPane: View {
                 SettingsToggle(
                     "Play sounds while dictating",
                     caption: "You hear one sound when a dictation starts, and another when one fails or is canceled.",
-                    isOn: $runtime.preferences.playDictationFeedbackSounds
+                    isOn: $preferences.playDictationFeedbackSounds
                 )
                 .accessibilityIdentifier("recording-feedback-sounds-toggle")
 
                 MuteOtherAudioToggle(
-                    isOn: $runtime.preferences.muteOtherAudioWhileDictating,
+                    isOn: $preferences.muteOtherAudioWhileDictating,
                     requestAccess: { runtime.coordinator.requestOtherAudioAccess() }
                 ) { isOn in
                     VStack(alignment: .leading, spacing: 8) {
@@ -857,7 +861,7 @@ private struct SoundSettingsPane: View {
 }
 
 private struct ProvidersSettingsPane: View {
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
     @Environment(\.openWindow) private var openWindow
     @Binding var apiKeys: [TranscriptionProvider: String]
     @Binding var pendingKeyFieldFocus: TranscriptionProvider?
@@ -1088,7 +1092,7 @@ private struct ProvidersSettingsPane: View {
 }
 
 private struct ProviderKeyRows: View {
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
     let provider: TranscriptionProvider
     @Binding var apiKey: String
     @Binding var pendingKeyFieldFocus: TranscriptionProvider?
@@ -1229,7 +1233,7 @@ private struct ProviderKeyRows: View {
 }
 
 private struct PermissionsSettingsPane: View {
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
 
     var body: some View {
         SettingsPane(accessibilityIdentifier: "settings-permissions-pane") {
@@ -1279,7 +1283,7 @@ private struct PermissionsSettingsPane: View {
 }
 
 struct MicrophonePermissionButton: View {
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
 
     var body: some View {
         if runtime.coordinator.microphoneGranted {
@@ -1294,7 +1298,7 @@ struct MicrophonePermissionButton: View {
 }
 
 struct AccessibilityPermissionButton: View {
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
 
     var body: some View {
         switch runtime.coordinator.accessibilityAccess {
@@ -1398,10 +1402,11 @@ private struct PermissionStatusRow<Actions: View>: View {
 }
 
 struct MicrophonePicker: View {
-    @EnvironmentObject private var runtime: AppRuntime
+    @Environment(AppRuntime.self) private var runtime
 
     var body: some View {
-        Picker("Input", selection: $runtime.preferences.audioInputSelection) {
+        @Bindable var preferences = runtime.preferences
+        Picker("Input", selection: $preferences.audioInputSelection) {
             Text("Automatic (System Default)")
                 .tag(AudioInputSelection.automatic)
             ForEach(runtime.coordinator.audioInputDevices) { device in
