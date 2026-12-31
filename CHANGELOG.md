@@ -6,7 +6,7 @@ This file records intentionally identified Scriber releases and prerelease snaps
 
 ### Fixed
 
-- **The Window menu stays intact while dictating.** Starting a dictation or changing app state with the Window menu open used to drop AppKit's window items (such as Close, Fill, and Center) because SwiftUI rebuilt the main menu on every coordinator update. App state now tracks per-property with Observation so background state changes no longer rebuild the menu bar.
+- **The Window menu stays intact while dictating.** Starting a dictation or changing app state with the Window menu open used to drop AppKit's window items (such as Close, Fill, and Center) because SwiftUI rebuilt the main menu on every coordinator update. App state now tracks per-property with Observation, and dictation history updates stay isolated from the main window's toolbar and commands.
 
 ## 0.12.0 (build 417) — 2026-12-31
 
