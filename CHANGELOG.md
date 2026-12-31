@@ -4,6 +4,10 @@ This file records intentionally identified Scriber releases and prerelease snaps
 
 ## Unreleased
 
+### Fixed
+
+- **The Window menu stays intact while dictating.** Starting a dictation or changing app state with the Window menu open used to drop AppKit's window items (such as Close, Fill, and Center) because SwiftUI rebuilt the main menu on every coordinator update. App state now tracks per-property with Observation so background state changes no longer rebuild the menu bar.
+
 ## 0.12.0 (build 417) — 2026-12-31
 
 Groq joins ElevenLabs as a second transcription provider, running OpenAI's Whisper with a Zero Data Retention option. Permission labels and checks now follow macOS 27 and 27.3 — including **System & App Protection Override**, partial per-app access detection, and an **Allow** button that opens System Settings directly.
