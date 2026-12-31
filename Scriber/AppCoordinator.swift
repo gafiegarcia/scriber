@@ -21,9 +21,7 @@ enum MainWindowDestination: Hashable {
     case apiKey
     case usage
     case microphone
-    /// Settings, on the Permissions tab. Distinct from `.settings`, which names no
-    /// tab and leaves the one already showing alone: a route that exists to fix
-    /// something lands on the tab that owns it, an ordinary opening does not.
+    /// Opens Settings on Permissions (unlike `.settings`, which preserves the current tab).
     case permissions
 }
 
@@ -32,9 +30,7 @@ struct MainWindowRequest: Equatable {
     let destination: MainWindowDestination
 }
 
-/// Whether a Settings shortcut recorder currently owns the keyboard. Shared
-/// rather than held on the coordinator because the reader is `AppDelegate`, which
-/// SwiftUI creates on its own and hands no runtime.
+/// Shared because SwiftUI creates `AppDelegate` without passing the coordinator.
 @MainActor
 enum ShortcutConfigurationCapture {
     static var isActive = false
@@ -42,16 +38,10 @@ enum ShortcutConfigurationCapture {
 
 @MainActor
 final class AppCoordinator: ObservableObject {
-    /// Fallback cadence for permission state macOS does not announce. Runs for the
-    /// whole life of a menu-bar app, so keep it slow: the Accessibility hint and
-    /// the activation refresh cover the cases a user can actually notice.
+    /// Slow fallback for permission changes macOS does not announce.
     private static let permissionPollInterval: TimeInterval = 5
 
-    /// Records only permission booleans, state names, and which refresh path
-    /// observed them. No user content passes through here.
-    /// Timing for the handoff between the pill going and the outcome being known.
-    /// Same category as `PasteService`'s lines so one capture shows the whole
-    /// delivery.
+    /// Shares `PasteService`'s category so one capture shows the whole delivery.
     private static let deliveryLog = Logger(
         subsystem: "com.gafiegarcia.scriber",
         category: "paste-target"
@@ -67,9 +57,6 @@ final class AppCoordinator: ObservableObject {
         category: "permissions"
     )
 
-    /// Which caller drove a permission refresh, so a logged change names the path
-    /// that caught it — a grant the poll never observed and an ordinary grant look
-    /// identical otherwise.
     enum PermissionRefreshSource: String {
         case launch
         case startServices
@@ -82,17 +69,11 @@ final class AppCoordinator: ObservableObject {
     }
 
     @Published private(set) var phase: AppPhase = .idle
-    /// The check or update the user started from a menu, handed over from
-    /// `SoftwareUpdater.flow`. Held here because a press has to read it: a
-    /// dictation cannot start while it is working.
     @Published private(set) var updateStep: UpdateFlowStep?
-    /// Whether the pill is on screen. `phase` keeps a notice's value after the
-    /// notice dismisses itself, so it cannot answer this alone.
+    /// Separate from `phase`, which retains a notice value after auto-dismiss.
     @Published private(set) var isPillPresented = false
-    /// What the update pill's buttons ask for.
     var onUpdatePillAction: ((UpdatePillAction) -> Void)?
-    /// The update pill went away while its step only waited on the user —
-    /// dismissed, timed out, or replaced by a dictation — which ends the flow.
+    /// Fires when a non-working update pill is dismissed, times out, or is replaced.
     var onUpdatePillRetired: (() -> Void)?
     @Published private(set) var accessibilityAccess: AccessibilityAccessState = AccessibilityTrust.current
     var accessibilityGranted: Bool { accessibilityAccess.isFull }
@@ -100,11 +81,8 @@ final class AppCoordinator: ObservableObject {
     @Published private(set) var microphonePermissionState = AudioRecorder.microphonePermissionState
     @Published private(set) var launchAtLoginState = LaunchAtLoginService.state
     @Published private(set) var audioInputDevices = AudioRecorder.availableInputDevices()
-    /// Not `@Published` on this object: it changes ten times a second, and
-    /// publishing it here re-renders everything that observes the coordinator.
+    /// Deliberately not `@Published`: updates at 10 Hz and would re-render all coordinator observers.
     let microphoneLevel = AudioLevelSource()
-    /// Flips once when the input is first heard, so a step can gate on it without
-    /// watching the level itself.
     @Published private(set) var microphoneSignalDetected = false
     @Published private(set) var microphoneTestError: String?
     @Published private(set) var isMicrophoneTestRunning = false
@@ -117,8 +95,6 @@ final class AppCoordinator: ObservableObject {
     private var settingsWindowOpener: (@MainActor () -> Void)?
     @Published private(set) var otherAudioMuteStatus: OtherAudioMuteStatus?
     private var pendingUnmute: Task<Void, Never>?
-    /// A did-not-land cue that arrived while other audio was still muted, owed
-    /// once the mute lifts.
     private var alertAwaitingUnmute = false
 
     let preferences: Preferences
@@ -131,9 +107,7 @@ final class AppCoordinator: ObservableObject {
         KeychainStore(provider: provider)
     }
     private let recorder = AudioRecorder()
-    /// What the user has asked for, which a session still opening cannot answer
-    /// yet. Every gesture that starts, stops or cancels a dictation goes through
-    /// it, so none of them has to read a `phase` that has not caught up.
+    /// Tracks requested recording state while a session is still opening and `phase` lags behind.
     private var gate = RecordingStartGate()
     private let scribe = ScribeClient()
     private let paste = PasteService()
@@ -149,26 +123,15 @@ final class AppCoordinator: ObservableObject {
     private let historyMaintenance: DictationHistoryMaintenance
     private var meterTask: Task<Void, Never>?
     private var microphoneTestTask: Task<Void, Never>?
-    /// A zero volume read before the microphone finished opening, held until
-    /// there is a recording to refuse. The read runs beside the session opening,
-    /// so it can answer first.
+    /// Holds a zero-volume result that arrives before the session finishes opening.
     private var pendingInputVolumeReading: InputVolumeReading?
-    /// Set only between asking the gate to cancel and `cancelRecording` running,
-    /// so that one cancellation reports the volume rather than reading as the
-    /// user's own.
     private var refusesForZeroInputVolume = false
-    /// The limit the current dictation ran into, from the moment `startMeter`
-    /// stops it until its ending reaches the pill. Its transcript is copied
-    /// rather than pasted, and its ending sounds no cue of its own — the stop
-    /// already did. Cleared by a cancellation, which ends it as any other.
+    /// Non-nil when stopped at duration limit: transcript copies instead of pasting and skips the ending cue.
     private var stoppedAtLimit: TimeInterval?
 
-    /// The caption a limit-stopped dictation's transcript arrives with.
     static let copiedInsteadOfPastingMessage = "Copied to clipboard instead of pasting"
 
-    /// Where `startMeter` stops a recording. A Debug build takes
-    /// `--debug-recording-limit <seconds>` so a limit stop can be reached by hand;
-    /// a `--ui-testing` launch cannot dictate, so this is its own flag.
+    /// Debug builds accept `--debug-recording-limit <seconds>` because `--ui-testing` cannot dictate.
     private static let recordingLimit: TimeInterval = {
 #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
@@ -184,66 +147,36 @@ final class AppCoordinator: ObservableObject {
     private var currentRecord: DictationRecord?
     private var currentRecording: CompletedRecording?
 
-    /// A dictation canceled after its request had gone out. The request is left
-    /// to finish because it is billed either way, but it must not speak: it
-    /// writes its result here and touches nothing else, because by the time it
-    /// lands the user may already be part-way through the next dictation and
-    /// anything it said would land on that instead.
-    ///
-    /// In memory only. Nothing about this outlives the pill it belongs to, so a
-    /// history row left behind by one retries like any other.
+    /// In-memory parking slot for a billed request canceled after sending; lives only with its pill.
     private struct CanceledTranscription {
-        /// The run this canceled, never the record. The same recording can be
-        /// transcribed again from History, and an earlier cancellation of it must
-        /// not silence that new attempt — which is what left a pill saying
-        /// Transcribing… with nothing behind it.
+        /// Keyed by run, not record ID, so a later retry of the same record is never silenced.
         let run: Int
         let recordID: UUID
-        /// What the pill was showing when Escape arrived, so Recover can put the
-        /// run back where it was instead of inventing a first attempt for one that
-        /// is on its third.
         let interruptedPhase: AppPhase
         var outcome: CanceledTranscriptionOutcome = .stillRunning
     }
 
-    /// The offer on screen. Belongs to the pill and dies with it.
     private var canceledTranscription: CanceledTranscription?
 
-    /// The runs that must stay quiet. Each belongs to a run and is dropped only
-    /// when that run ends.
-    ///
-    /// Kept apart from the offer above on purpose: dismissing the pill — by
-    /// Escape, by See History, or by its own timeout — retires the offer and must
-    /// not revive a request still working through its retries. A set rather than
-    /// one value for the same reason, since a canceled run outlives the pill by
-    /// the length of its backoff and the user can start another dictation inside
-    /// that window. Holding one value let the new run's start clear the old run's
-    /// silence, which is how retries came to queue up behind each other.
+    /// Kept separate from `canceledTranscription` and as a set: dismissing the pill or starting
+    /// a new run must not un-silence an older run still backing off.
     private var silencedRuns: Set<Int> = []
 
     private func silence(run: Int) {
         silencedRuns.insert(run)
     }
 
-    /// Counts runs of `transcribeCurrentRecord`, so each has an identity a parked
-    /// cancellation can name.
     private var transcriptionRun = 0
 
-    /// The run actually in flight. `nil` means nothing is running, whatever the
-    /// pill still says — a stale phase must not be mistaken for a live request.
+    /// Authoritative in-flight run; `nil` even if `phase` is stale.
     private var liveTranscriptionRun: Int?
 
-    /// What the run in flight was going to do with its transcript. Canceling one
-    /// bound for the clipboard has nothing to offer to recover, so it says nothing.
     private var liveTranscriptionDelivery: RetryDelivery?
 
     private func isSilenced(run: Int) -> Bool {
         silencedRuns.contains(run)
     }
     private var checkedStoredAPIKeyThisLaunch = false
-    /// The providers whose stored key is being checked right now. Each provider's
-    /// check, task and revision are its own, so saving one key cannot strand or
-    /// drop the check of the other.
     @Published private(set) var checkingStoredAPIKeys: Set<TranscriptionProvider> = []
     private var storedAPIKeyValidationTasks: [TranscriptionProvider: Task<Void, Never>] = [:]
     private var credentialRevisions: [TranscriptionProvider: CredentialRevision] = [:]
@@ -267,9 +200,7 @@ final class AppCoordinator: ObservableObject {
     private func setCheckingStoredAPIKey(_ checking: Bool, for provider: TranscriptionProvider) {
         if checking { checkingStoredAPIKeys.insert(provider) } else { checkingStoredAPIKeys.remove(provider) }
     }
-    /// Whether setup is being walked a second time. `onboardingDismissed` cannot
-    /// answer it — Redo Setup clears that — and the two differ in what a step
-    /// offers: a first run recommends, a redo shows what is already there.
+    /// Distinct from `onboardingDismissed`, which Redo Setup clears.
     private(set) var isRedoingSetup = false
     private var permissionRecoveryPresentationPending = false
     private var permissionRecoveryLaunchGate = PermissionRecoveryLaunchGate()
@@ -302,8 +233,6 @@ final class AppCoordinator: ObservableObject {
         stalls.start()
 
         shortcuts.onAction = { [weak self] action in self?.handle(action) }
-        // A query, not the dismissal: the tap asks this while the key is passing,
-        // and the dismissal itself arrives as an ordinary `.cancel` action.
         shortcuts.pillConsumesEscape = { [weak self] in
             guard let self else { return false }
             return phase.pillDismissalAction(isPresented: pill.isPresented) != .passThrough
@@ -311,9 +240,7 @@ final class AppCoordinator: ObservableObject {
         shortcuts.onNonModifierKeyDown = { [weak self] in self?.cancelHeldRecordingForTypingIfNeeded() }
         shortcuts.onAvailabilityChanged = { [weak self] value in
             guard let self else { return }
-            // What the monitor actually reports, as opposed to the start and stop
-            // requests logged in `refreshPermissions`. The service reports on every
-            // tap re-arm, not only when the answer changes, so compare before logging.
+            // Compare first: the service fires on every tap re-arm, not only on changes.
             if shortcutMonitorAvailable != value {
                 Self.permissionLog.notice("shortcutMonitor: available=\(value, privacy: .public)")
             }
@@ -326,8 +253,6 @@ final class AppCoordinator: ObservableObject {
         pill.model.onOpenInputSettings = { [weak self] in self?.openMicrophoneInputSettings() }
         pill.model.onRetry = { [weak self] in self?.retryCurrentFailure() }
         pill.model.onRecover = { [weak self] in self?.recoverCanceledDictation() }
-        // Live, so the offline pill's Retry lights up the moment a route returns
-        // rather than only when the pill is next drawn.
         pill.model.hasNetworkRoute = reachability.hasNetworkRoute
         reachabilityObserver = reachability.$hasNetworkRoute.sink { [weak self] hasRoute in
             self?.pill.model.hasNetworkRoute = hasRoute
@@ -351,20 +276,12 @@ final class AppCoordinator: ObservableObject {
             .sink { [weak self] _ in self?.setSetupBeforeDictationStep(false) }
             .store(in: &cancellables)
 
-        // What makes `servicesEnabled` take effect. It is derived from these two,
-        // so the tap has to answer to both: arriving at setup's dictation step
-        // starts it, walking back off that step stops it again, and a restart
-        // returns the step to zero and does the same. Recomputed here rather than
-        // read back, for the `willSet` reason `reconcileShortcutMonitor` gives.
+        // Derived inline because `@Published` emits on `willSet`, before the properties update.
         Publishers.CombineLatest(preferences.$onboardingDismissed, preferences.$onboardingStep)
             .map { dismissed, step in dismissed || step >= OnboardingStep.tryIt.rawValue }
             .removeDuplicates()
             .dropFirst()
             .sink { [weak self] servicesEnabled in
-                // Logged unconditionally, unlike the monitor's own start and stop
-                // lines: those say nothing when the tap was already in the state
-                // asked for, which is every run where it never started at all. This
-                // is the only place the derived flag can be watched changing.
                 Self.permissionLog.notice(
                     "servicesEnabled: \(servicesEnabled, privacy: .public)"
                 )
@@ -379,8 +296,6 @@ final class AppCoordinator: ObservableObject {
                 if enabled, case .recording = self.phase {
                     self.beginOtherAudioMuting()
                 } else if !enabled {
-                    // Turning it off is an instruction about right now, not the
-                    // end of a dictation, so it does not wait out the delay.
                     self.restoreOtherAudio()
                 }
             }
@@ -394,8 +309,6 @@ final class AppCoordinator: ObservableObject {
             .store(in: &cancellables)
 
         NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
-            // Never the delayed path: nothing schedules on an app that is going
-            // away, and the tap outliving it leaves the Mac silent.
             .sink { [weak self] _ in self?.restoreOtherAudioBeforeTerminating() }
             .store(in: &cancellables)
 
@@ -412,13 +325,8 @@ final class AppCoordinator: ObservableObject {
             .store(in: &cancellables)
 
         if servicesAllowed {
-            // Neither Accessibility trust nor microphone authorization publishes a
-            // documented change notification, and revoked Accessibility cannot be
-            // detected from a keypress because Scriber stops seeing the keypress.
-            // The private `com.apple.accessibility.api` distributed notification is
-            // used as a hint only: it is undocumented and its new value is not
-            // readable at post time, so correctness rests on the fallback poll and
-            // the activation refresh below.
+            // Platform: `com.apple.accessibility.api` is undocumented and unreadable at post time,
+            // so it is a hint only; the sleep, poll, and activation refresh provide correctness.
             DistributedNotificationCenter.default()
                 .publisher(for: Notification.Name("com.apple.accessibility.api"))
                 .sink { [weak self] _ in
@@ -433,9 +341,8 @@ final class AppCoordinator: ObservableObject {
                 }
                 .store(in: &cancellables)
 
-            // Platform: `com.apple.screenIsLocked` and `com.apple.screenIsUnlocked`
-            // are undocumented, and are the only signal that the lock screen is up;
-            // `NSWorkspace`'s session notifications cover fast user switching only.
+            // Platform: undocumented lock notifications; `NSWorkspace` session notifications
+            // cover fast user switching only.
             DistributedNotificationCenter.default()
                 .publisher(for: Notification.Name("com.apple.screenIsLocked"))
                 .sink { [weak self] _ in
@@ -453,15 +360,8 @@ final class AppCoordinator: ObservableObject {
                 .autoconnect()
                 .sink { [weak self] _ in
                     Task { @MainActor in
-                        // Not the login item. `SMAppService` asks another daemon
-                        // and cost 21-30 ms of main thread on every one of these,
-                        // which was the whole of this poll and the only thing
-                        // Scriber did to the main thread while idle — a stall of
-                        // that size, every five seconds, for as long as the app
-                        // is running. The three real permission readings are 0 ms
-                        // together. Settings and activation both refresh the
-                        // login item, so a change made in System Settings is
-                        // still picked up on the way back to Scriber.
+                        // Measured: skip `SMAppService` here (21-30 ms IPC stall every 5 s while idle);
+                        // activation and Settings still refresh it.
                         self?.refreshPermissions(
                             presentRecoveryWhenMissing: false,
                             refreshAudioInputs: false,
@@ -485,17 +385,13 @@ final class AppCoordinator: ObservableObject {
         preferences.$retainedAudioRetention
             .dropFirst()
             .sink { [weak self] retention in
-                // The publisher's value, never `preferences.retainedAudioRetention`:
-                // `@Published` emits before the property is written, so reading it
-                // here sweeps to the setting the user just moved away from.
+                // Use emitted value: `@Published` fires on `willSet`, before the property updates.
                 self?.discardExpiredDictations(keptFor: retention)
             }
             .store(in: &cancellables)
 
         if persistenceAvailable, servicesAllowed {
-            // Launch is the whole retention policy for a held recording: an undo
-            // stack does not survive one, so everything in the hold is already
-            // beyond the ⌘Z that was its only reader.
+            // Undo does not survive relaunch, so held audio is unreachable now.
             AudioRecorder.purgeDeletedAudio()
             historyMaintenance.recoverPersistedAndOrphanedRecords()
             discardExpiredDictations()
@@ -536,9 +432,6 @@ final class AppCoordinator: ObservableObject {
         )
     }
 
-    /// About the provider dictation uses. A problem with the other provider's key
-    /// stops nothing, so it is reported where that key is entered and nowhere
-    /// else.
     var credentialReadiness: CredentialReadiness {
         let provider = preferences.transcriptionProvider
         return CredentialReadiness(
@@ -549,10 +442,6 @@ final class AppCoordinator: ObservableObject {
         )
     }
 
-    /// The stored exhaustion, less any reset that has already happened, and only
-    /// while dictation goes to ElevenLabs — the one provider with credits. Every
-    /// reader of the credential state goes through this rather than the raw
-    /// preference, so a warning cannot outlive the window it describes.
     private var creditsWarningApplies: Bool {
         preferences.transcriptionProvider.reportsCredits
             && CreditsReset.warns(
@@ -561,27 +450,20 @@ final class AppCoordinator: ObservableObject {
             )
     }
 
-    /// Whether the check for the key dictation uses is still running.
     var isCheckingStoredAPIKey: Bool {
         isCheckingStoredAPIKey(for: preferences.transcriptionProvider)
     }
 
-    /// Switches the provider dictation uses, and settles what that changes: the
-    /// credential warning now describes another key.
     func selectTranscriptionProvider(_ provider: TranscriptionProvider) {
         guard preferences.transcriptionProvider != provider else { return }
         preferences.transcriptionProvider = provider
         refreshCredentialRecovery(force: false)
     }
 
-    /// When the account's credits next reset, for the surfaces that say so.
     var creditsResetAt: Date? { preferences.subscriptionUsage?.resetAt }
 
     func startServices() {
-        // Every route here has left the steps a redo would present differently
-        // behind it — the main window appearing, or setup reaching the step that
-        // demonstrates the shortcut, which is past every step that asks anything.
-        // So the redo marker has nothing left to distinguish.
+        // Every caller is past the setup steps that differ on a redo.
         isRedoingSetup = false
         let presentInitialRecovery = permissionRecoveryLaunchGate.consume(
             onboardingDismissed: preferences.onboardingDismissed
@@ -653,20 +535,8 @@ final class AppCoordinator: ObservableObject {
                 )
             }
         }
-        // Outside the override branch: this is not a permission, so a test run
-        // that synthesizes missing permissions still reads the real login item.
-        // Same assign-only-on-change rule as above.
-        //
-        // `SMAppService` asks another daemon and costs 21-48 ms every time, against
-        // 0 ms for all three real permission readings above it. It was the whole of
-        // what a dictation's press used to wait through, and later the whole of what
-        // the five-second poll cost — twice now it has been the most expensive thing
-        // on a path nobody thought was doing any work.
-        //
-        // Only ask where the answer is about to be shown or acted on: launch,
-        // activation, Settings, onboarding. A caller on a hot path, or one that
-        // just wants fresh permissions, passes `false`. Do not make this
-        // unconditional again without measuring what calls it.
+        // Measured: `SMAppService` IPC costs 21-48 ms (vs. 0 ms for the checks above);
+        // hot paths must pass `refreshLaunchAtLogin: false`. Same assign-only-on-change rule.
         if refreshLaunchAtLogin {
             let launchState = LaunchAtLoginService.state
             if launchAtLoginState != launchState {
@@ -703,10 +573,6 @@ final class AppCoordinator: ObservableObject {
 #endif
     }
 
-    /// Backs the Microphone row's single Allow button. macOS raises its own prompt only
-    /// while the choice is undetermined, and that prompt is the one place the permission
-    /// can be granted without a trip to System Settings. A refusal there is a decision:
-    /// it does not chain into System Settings, it just leaves the button for next time.
     func allowMicrophone() async {
         guard microphonePermissionState == .notDetermined else {
             openMicrophoneSettings()
@@ -724,17 +590,13 @@ final class AppCoordinator: ObservableObject {
         }
         let trusted = AccessibilityTrust.requestAccess()
         Self.dictationLog.notice("accessibility prompt requested trusted=\(trusted, privacy: .public)")
-        // On macOS 27.3+, AXIsProcessTrustedWithOptions registers Scriber under
-        // "+ → Recently Requested" silently without opening System Settings.
+        // Platform: macOS 27.3+ silently registers under "+ → Recently Requested" without opening Settings.
         if !trusted, ScriberPermission.usesProtectionOverrideFlow {
             openAccessibilitySettings()
         }
     }
 
-    /// Opens System Settings and brings it to the front. `NSWorkspace.open(_:)`
-    /// alone leaves it behind the Scriber window that sent the user there, so the
-    /// Allow button reads as broken. `activates` is what orders it front; hiding
-    /// Scriber is not enough, because an already-open pane never redraws forward.
+    /// `activates` is required to order an already-open System Settings pane in front of Scriber.
     private static func openInSystemSettings(_ url: URL) {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
@@ -751,24 +613,17 @@ final class AppCoordinator: ObservableObject {
         Self.openInSystemSettings(url)
     }
 
-    /// The Login Items list, the only place a switched-off entry can be turned
-    /// back on.
     func openLoginItemsSettings() {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") else { return }
         Self.openInSystemSettings(url)
     }
 
-    /// The macOS Sound settings, where the input volume lives. Scriber's own
-    /// input picker cannot show or change that volume, so a level meter reading
-    /// flat has to point somewhere the user can act.
     func openSystemSoundSettings() {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension") else { return }
         Self.openInSystemSettings(url)
     }
 
-    /// The `Privacy_ScreenCapture` anchor is what lands on Screen & System Audio
-    /// Recording; without it the pane opens at the top of Privacy & Security,
-    /// several screens of scrolling from the row this is sent from.
+    /// Anchor is required; without it Privacy & Security opens at the top of the pane.
     func openSystemAudioPrivacySettings() {
         guard let url = URL(
             string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture"
@@ -776,14 +631,9 @@ final class AppCoordinator: ObservableObject {
         Self.openInSystemSettings(url)
     }
 
-    /// The input volume of the selected device, live, while a view that shows it
-    /// is on screen. `.unknown` at every other time, which is honest: nothing is
-    /// watching, so nothing is known.
     @Published private(set) var inputVolumeReading: InputVolumeReading = .unknown
     private let inputVolumeMonitor = InputVolumeMonitor()
-    /// Whether a view wants the meter running. Separate from whether it *is*
-    /// running, because a zero input volume holds it shut — and the moment the
-    /// volume leaves zero, this is what says to open it without being asked again.
+    /// Tracks caller intent separately from `isMicrophoneTestRunning` so leaving zero volume reopens it.
     private var microphoneTestRequested = false
 
     func beginWatchingInputVolume() {
@@ -809,19 +659,12 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    /// Asks for the meter. Whether it actually opens is the volume's to decide:
-    /// at zero the device would hand back real audio for as long as the built-in
-    /// unit stays awake after any system sound, which is enough to draw tall bars
-    /// under a message saying the volume is zero — and, in setup, to pass the
-    /// test without the user having spoken.
+    /// Keeps the meter closed at zero volume: the built-in unit still emits audio while awake
+    /// after system sounds, which would show false bars and pass setup unprompted.
     func startMicrophoneTest() {
         guard microphoneGranted, !phase.isBusy else { return }
-        // Do not: set `microphoneTestRequested` before this. `start` reads the
-        // volume and calls back synchronously, so with the flag already up
-        // `inputVolumeChanged` opened the meter itself — and the open below then
-        // tore that session down and built a second one, paying Core Audio's
-        // 40-1900 ms open twice and blinking the microphone indicator. The read
-        // still lands in `inputVolumeReading`, which is what the guard needs.
+        // Set `microphoneTestRequested` after `beginWatchingInputVolume()`: it invokes
+        // `inputVolumeChanged` synchronously, which would otherwise open the meter twice (40-1900 ms).
         beginWatchingInputVolume()
         microphoneTestRequested = true
         guard inputVolumeReading != .zero else {
@@ -864,8 +707,6 @@ final class AppCoordinator: ObservableObject {
         closeMicrophoneTest()
     }
 
-    /// Shuts the meter without withdrawing the request for it, so a volume
-    /// leaving zero can reopen it.
     private func closeMicrophoneTest() {
         microphoneTestTask?.cancel()
         microphoneTestTask = nil
@@ -875,12 +716,7 @@ final class AppCoordinator: ObservableObject {
     }
 
     func refreshAudioInputDevices() {
-        // Whether the meter is running, never whether a task reference survives.
-        // A test whose device was unplugged has already failed and said so, and
-        // its task is left holding a finished run — so asking the task reopened
-        // the microphone the moment that device came back, which is not something
-        // the user asked for twice. Restarting is for a meter that is genuinely
-        // running: an Automatic selection following a device that just appeared.
+        // Check `isMicrophoneTestRunning`, not `microphoneTestTask != nil`: a failed run retains its task.
         let shouldRestartTest = isMicrophoneTestRunning
         let devices = AudioRecorder.availableInputDevices()
         if audioInputDevices != devices { audioInputDevices = devices }
@@ -916,10 +752,6 @@ final class AppCoordinator: ObservableObject {
         refreshCredentialRecovery(force: false)
     }
 
-    /// Removes a stored key, so the missing-credential path can be reached from
-    /// inside the app. Cancels any in-flight validation of that key and advances
-    /// its revision, so one already running cannot land afterwards and mark the
-    /// key valid again.
     func removeAPIKey(for provider: TranscriptionProvider) async throws {
         advanceCredentialRevision(provider)
         storedAPIKeyValidationTasks.removeValue(forKey: provider)?.cancel()
@@ -949,35 +781,18 @@ final class AppCoordinator: ObservableObject {
         subscriptionUsageError = nil
     }
 
-    /// Whether setup can be walked again right now.
-    ///
-    /// Restarting returns the step to zero, which stops the shortcut tap through
-    /// `servicesEnabled`, and that tap carries `Escape` as well as the dictation
-    /// chord — so a hands-free recording running at this moment loses every
-    /// keyboard way out and sits until the duration cap. Every control that offers
-    /// a restart reads this, so the disabled state and the refusal below cannot
-    /// drift apart.
+    /// Blocked while busy: resetting `onboardingStep` stops the shortcut tap that handles Escape.
     var canRestartOnboarding: Bool { !phase.isBusy }
 
-    /// Whether anything a dictation started is still running: the recording, a
-    /// transcription — one canceled and still finishing included, since it writes
-    /// its row when it answers — a History retry, or the paste that follows. An
-    /// update relaunches Scriber, so it waits for all of them.
     var hasDictationWorkInFlight: Bool {
         phase.isBusy || !gate.isIdle || liveTranscriptionRun != nil
             || retryingRecordID != nil || isDeliveringTranscript
     }
 
-    /// Whether a check, a download or a relaunch must wait: while a dictation is
-    /// in flight, and while its last notice is still on screen. A relaunch then
-    /// would take a Retry or a Recover away mid-read, and a check would replace it.
     var blocksUpdate: Bool {
         hasDictationWorkInFlight || (isPillPresented && !phase.isUpdate)
     }
 
-    /// Shows what a check or update the user started has reached. Mutual
-    /// exclusion keeps a dictation from owning the pill here: none can start
-    /// while an update is working, and none can begin one while it is unfinished.
     func presentUpdateStep(_ step: UpdateFlowStep?) {
         updateStep = step
         guard let step else {
@@ -989,24 +804,14 @@ final class AppCoordinator: ObservableObject {
         setPhase(.update(step))
     }
 
-    /// Sends the user back through onboarding. Only the flag is cleared — the key,
-    /// grants, and history stay, and onboarding reads current state, so each step
-    /// presents as already satisfied rather than asking again.
     func restartOnboarding() {
         guard canRestartOnboarding else { return }
         isRedoingSetup = true
         preferences.onboardingDismissed = false
-        // A redo is a fresh run, not a resumption of the one that finished.
         preferences.onboardingStep = 0
-        // And the flow has to be rebuilt to honor that. The window is re-ordered
-        // rather than remade — `showWindow` reports `wasVisible=true` — so without
-        // this the restart lands on the step the last run ended on, holding its
-        // typed key and its answers.
+        // Force SwiftUI to rebuild the reused window scene instead of resuming its last step.
         setupRunToken += 1
-        // `openWindow(id:)` creates the scene but does not reliably bring it in
-        // front of the window the action came from, which leaves onboarding behind
-        // Settings. Route through `AppDelegate.showWindow(titled:)`, which already
-        // implements ordering and activation, rather than building a second.
+        // Route through `AppDelegate.showWindow` so onboarding activates in front of Settings.
         NSApp.setActivationPolicy(.regular)
         NotificationCenter.default.post(name: .openScriberOnboardingWindow, object: nil)
     }
@@ -1016,17 +821,7 @@ final class AppCoordinator: ObservableObject {
         validateStoredAPIKey()
     }
 
-    /// Re-reads the Keychain and re-checks every key it finds, so a surface
-    /// reporting on a credential can be sure of it rather than repeating what it
-    /// was told.
-    ///
-    /// A key's configured flag and validity are preferences, and neither deleting
-    /// the Keychain item nor revoking the key at the provider touches them, so left
-    /// alone the app reports a key it may no longer hold. `validateStoredAPIKeyOnce`
-    /// reconciles that at launch but sits behind `startServices`' `servicesEnabled`
-    /// guard, so setup has to ask again each time it returns to the step.
-    ///
-    /// Spends no transcription credit — validation reads the account, not audio.
+    /// Re-checks Keychain items without spending transcription credit.
     func validateStoredAPIKey() {
         guard servicesAllowed else { return }
         checkedStoredAPIKeyThisLaunch = true
@@ -1040,10 +835,7 @@ final class AppCoordinator: ObservableObject {
         storedAPIKeyValidationTasks[provider] = Task { [weak self] in
             guard let self else { return }
             defer {
-                // Cancellation here means another call replaced this task without
-                // advancing the revision, because nothing about the credential
-                // changed. Without both checks this clears the flag and drops the
-                // handle belonging to the validation now in flight.
+                // Guard both so a superseded task cannot clear the replacement's state.
                 if !Task.isCancelled, credentialRevisionMatches(provider, validationRevision) {
                     setCheckingStoredAPIKey(false, for: provider)
                     storedAPIKeyValidationTasks[provider] = nil
@@ -1067,9 +859,7 @@ final class AppCoordinator: ObservableObject {
                     preferences.subscriptionUsage = usage
                     preferences.apiCreditsExhausted = usage.shouldBlockDictation
                 } else if result.subscriptionUsageAccessDenied {
-                    // Without account access, cached exhaustion is no longer a
-                    // trustworthy reason to block a verified Speech-to-Text key.
-                    // A real transcription will report exhaustion authoritatively.
+                    // Do not let stale cached exhaustion block a valid Speech-to-Text-only key.
                     preferences.apiCreditsExhausted = false
                 }
                 subscriptionUsageUnavailable = result.subscriptionUsageUnavailable
@@ -1088,16 +878,11 @@ final class AppCoordinator: ObservableObject {
     static let runningVersion =
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
 
-    /// Carries the `v` that tags and releases carry, so what Scriber says matches
-    /// what GitHub shows on the release page What's New opens. Display only.
     static func displayVersion(_ version: String) -> String { "v\(version)" }
 
-    /// Shown beside the version because two installs can share a version and
-    /// differ, which is exactly the pair a bug report has to tell apart.
     static let runningBuild =
         Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
 
-    /// ElevenLabs' credits, the one balance any provider reports.
     func refreshSubscriptionUsage() async {
         guard !isRefreshingSubscriptionUsage else { return }
         let provider = TranscriptionProvider.elevenLabs
@@ -1119,8 +904,7 @@ final class AppCoordinator: ObservableObject {
             refreshCredentialRecovery(force: false)
         } catch let error as ScribeError where error.invalidatesAPIKey {
             guard !Task.isCancelled, credentialRevisionMatches(provider, refreshRevision) else { return }
-            // Subscription access has a separate optional scope. A rejection here
-            // does not invalidate Speech-to-Text access that was already verified.
+            // Account usage uses a separate optional scope; rejection does not invalidate STT access.
             preferences.apiCreditsExhausted = false
             subscriptionUsageUnavailable = true
             subscriptionUsageError = subscriptionUsageUnavailableMessage(accessDenied: true)
@@ -1138,11 +922,6 @@ final class AppCoordinator: ObservableObject {
             : "Credit usage is temporarily unavailable. Try refreshing again."
     }
 
-    /// Reconciles the credential block after anything that could change it. `force`
-    /// presents the current problem even when unchanged, which the once-per-launch
-    /// check needs: onboarding can be complete while the stored key has since been
-    /// revoked, and the user has to learn that from Scriber rather than from a
-    /// dictation that quietly does nothing.
     private func refreshCredentialRecovery(force: Bool) {
         let previous = lastObservedCredentialReadiness
         let current = credentialReadiness
@@ -1169,9 +948,6 @@ final class AppCoordinator: ObservableObject {
         presentPendingCredentialRecoveryIfPossible()
     }
 
-    /// Missing permissions outrank an unusable credential: without Microphone or
-    /// Accessibility there is nothing for a working key to do. The Dictation window
-    /// and menu bar surface both conditions at once, so nothing is lost by waiting.
     private func presentPendingCredentialRecoveryIfPossible() {
         let readiness = credentialReadiness
         guard credentialRecoveryPresentationPending,
@@ -1184,10 +960,7 @@ final class AppCoordinator: ObservableObject {
         setPhase(.credentialsUnusable(readiness))
     }
 
-    /// Reads the result back rather than assuming the request took: macOS keeps
-    /// a switched-off entry that registering again does not revive. The `defer`
-    /// covers the throwing path too, so a failure leaves the published state
-    /// matching what macOS actually has.
+    /// Always re-reads OS state: re-registering cannot revive an entry switched off in System Settings.
     func setLaunchAtLogin(_ enabled: Bool) throws {
         defer { launchAtLoginState = LaunchAtLoginService.state }
         try login.setEnabled(enabled)
@@ -1195,29 +968,13 @@ final class AppCoordinator: ObservableObject {
 
     func handle(_ action: ShortcutAction) {
         guard preferences.servicesEnabled else { return }
-        // Measured: stamped here rather than in `beginRecording`, because the wait
-        // the user feels starts at the key, not at the first thing Scriber chooses
-        // to do about it. Read by the start timing line and nothing else.
+        // Measured: stamped at keypress for the start-timing log in `beginRecording`.
         if case .pressed = action { lastShortcutPressAt = ContinuousClock().now }
-        // The pill's own dismissal, answered from what is on screen rather than
-        // from what the recorder is doing.
         if case .cancel = action {
             _ = dismissVisiblePill()
             return
         }
-        // Only a press with no dictation of its own to end can reach these. Once
-        // the gate holds one, the gesture belongs to it, and asking `phase` would
-        // be asking state that a start still in flight has not published yet.
-        // A press arriving mid-transcription is ignored, not answered. Saying
-        // "Still transcribing" replaced the pill's own account of what was
-        // happening with a restatement of it, for a second and a half.
-        // A dictation is not finished when its pill goes. Delivery still has to
-        // find the target, put the transcript on the clipboard, send the paste and
-        // hear back — a fifth of a second, sometimes twice that — and a dictation
-        // starting inside that window races the one still tidying up after itself.
-        // Ignored rather than answered, like a press during transcription: the
-        // window is short enough that only a deliberate attempt lands in it, and a
-        // notice about it would be more disruptive than the press being dropped.
+        // Ignore presses during delivery (200-400 ms) so a new dictation cannot race the previous paste.
         if case .pressed = action, isDeliveringTranscript { return }
         if case .pressed = action, gate.isIdle, let updateStep, updateStep.isWorking {
             setPhase(.update(updateStep))
@@ -1237,8 +994,6 @@ final class AppCoordinator: ObservableObject {
             beginRecording(mode: mode)
         case .beginMetering(let mode):
             beginMetering(mode: mode)
-        // The recording the press started carries on, hands-free. Starting a
-        // fresh one would throw away whatever was said during the tap itself.
         case .promote(let mode):
             shortcuts.setMode(.locked)
             if case .recording(_, let elapsed, let untilLimit, let level) = phase {
@@ -1250,9 +1005,6 @@ final class AppCoordinator: ObservableObject {
             cancelRecording()
         case .abandonOpenedSession:
             abandonOpenedSession()
-        // The recorder teardown waits for the session it has to tear down. The
-        // pill does not: leaving it up until the microphone opens reads as the
-        // keystroke having been ignored, which is what it used to look like.
         case .cancelPendingStart:
             meterTask?.cancel()
             meterTask = nil
@@ -1261,12 +1013,7 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    /// Starts or stops the tap to match `servicesEnabled`.
-    ///
-    /// Takes the value rather than reading it from `preferences`. `@Published`
-    /// delivers on `willSet`, so a subscriber that asked the preference object
-    /// would be told the answer from before the change that woke it — and this is
-    /// reached from a subscription on the two properties the flag is made of.
+    /// Takes `servicesEnabled` explicitly because `@Published` subscribers fire on `willSet`.
     private func reconcileShortcutMonitor(servicesEnabled: Bool, source: PermissionRefreshSource) {
         if shortcutMonitoringAllowed, accessibilityGranted, servicesEnabled {
             if !shortcutMonitorAvailable {
@@ -1291,19 +1038,11 @@ final class AppCoordinator: ObservableObject {
         shortcuts.setMatchingSuspended(active, for: .settingsRecorder)
     }
 
-    /// Whether setup is showing a step ahead of its dictation step, where the
-    /// chord has to reach setup's own test of it instead of starting a dictation.
-    ///
-    /// Separate from `setShortcutConfigurationCaptureActive` because that one also
-    /// claims Escape away from Settings, and setup can be open beside an open
-    /// Settings window.
+    /// Separate from `setShortcutConfigurationCaptureActive`, which also claims Escape from Settings.
     func setSetupBeforeDictationStep(_ active: Bool) {
         shortcuts.setMatchingSuspended(active, for: .setupBeforeDictationStep)
     }
 
-    /// Holds the shortcut off while the Mac is locked, and ends whatever a
-    /// dictation was doing as Escape would, since Escape cannot reach Scriber
-    /// past the lock screen.
     private func setScreenLocked(_ locked: Bool) {
         shortcuts.setMatchingSuspended(locked, for: .screenLocked)
         let dismissed = locked && dismissVisiblePill()
@@ -1312,13 +1051,7 @@ final class AppCoordinator: ObservableObject {
         )
     }
 
-    /// Counts the runs of setup, so the flow can be rebuilt rather than resumed.
-    /// SwiftUI keeps a `Window` scene's state alive after its window closes and
-    /// fires no `onAppear` when it is shown again, so a restart lands on the step
-    /// the last run ended on, holding the last run's answers.
-    ///
-    /// Bumped by a restart and not by a resume: the two are different asks, and
-    /// only the first is meant to forget where setup had got to.
+    /// Bumped only on restart (not resume) so SwiftUI rebuilds the reused `Window` scene.
     @Published private(set) var setupRunToken = 0
 
     func startHandsFreeFromMenu() {
@@ -1331,10 +1064,6 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    /// Cancels a running dictation the way the pill's own Cancel does, for a
-    /// caller that is taking the surface it belongs to off screen. Transcription
-    /// already in flight is left alone: `HandsFreePillAction` permits canceling
-    /// only while recording, and the audio is spent by then.
     func cancelDictationInProgress() {
         handleHandsFreePillAction(.cancel)
     }
@@ -1389,25 +1118,18 @@ final class AppCoordinator: ObservableObject {
         Task { await transcribeCurrentRecord(delivery: .copy) }
     }
 
-    /// Delivers a dictation by clipboard, and records that it was delivered so.
     func copy(_ record: DictationRecord) {
         copyToClipboard(record)
         record.deliveryState = .copied
         try? modelContext.save()
     }
 
-    /// Puts a transcript on the clipboard and writes nothing to the store. Copying
-    /// from history is not a delivery, so it leaves the record of how the
-    /// dictation was delivered alone.
     func copyToClipboard(_ record: DictationRecord) {
         guard let text = record.text else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
 
-    /// Recent Dictations in the status menu: copies, and says so with the short
-    /// Copied pill a History retry ends on — but only while the pill is free, so
-    /// a dictation, its notice or an update step is never covered by a receipt.
     func copyFromMenu(_ record: DictationRecord) {
         copyToClipboard(record)
         guard !hasDictationWorkInFlight, !isPillPresented else { return }
@@ -1415,53 +1137,14 @@ final class AppCoordinator: ObservableObject {
         setPhase(.transcriptCopied)
     }
 
-    /// Deletes a dictation now, and teaches `undoManager` how to put it back.
-    ///
-    /// Nothing is deferred and nothing is pending: this is the model Finder and
-    /// Mail use, where a delete happens at once and undo is a recorded inverse
-    /// rather than a countdown. Every field of a dictation but its recording can
-    /// be rebuilt from the snapshot below, and the recording is held rather than
-    /// removed, so undo restores the row and its Retry both.
-    ///
-    /// Pass the window's undo manager to make the deletion undoable; a `nil` one
-    /// deletes just as thoroughly, minus the way back. Returns whether the
-    /// dictation was deleted — one still being transcribed is not.
+    /// Deletes immediately with inverse undo; returns `false` if still transcribing.
     @discardableResult
     func delete(_ record: DictationRecord, undoManager: UndoManager? = nil) -> Bool {
-        // Do not: rely on the row's disabled Delete alone to keep a dictation
-        // being transcribed out of here. `retry` sets `retryingRecordID`
-        // synchronously, but SwiftUI redraws the row that reads it on a later
-        // pass — so a click already in the event queue is delivered while the
-        // control is still enabled and still hit-testable. A stalled main thread
-        // is what makes that ordinary rather than exotic: events queue during the
-        // stall and arrive in a burst, and the honest version is pressing Retry,
-        // seeing nothing happen, and pressing Delete.
-        //
-        // What it costs is not a lost row. `transcribeCurrentRecord` holds its
-        // own reference to the record and the recording, so a delete underneath
-        // it moves the audio out from under a live upload and leaves the
-        // transcription writing its result into a deleted model.
-        //
-        // The record's own state, not `currentRecord`, which is not cleared when
-        // a dictation finishes — `returnToIdle` leaves it naming the most recent
-        // one until the next replaces it, so guarding on it would make the newest
-        // entry in the list permanently undeletable. `retry` writes
-        // `.transcribing` before it starts, an outcome overwrites it, and a launch
-        // rewrites any stranded one to `.failed`, so this is true exactly while a
-        // transcription owns the row.
-        //
-        // `clearDictationHistory` cannot trip it: its fetch predicate already
-        // excludes transcribing records.
+        // Guard on the record's own state (not `currentRecord`, which stays set after finish,
+        // and not UI disabling, which lags queued clicks during main-thread stalls).
         guard record.transcriptionState != .transcribing else { return false }
         let snapshot = DeletedDictation(record: record)
-        // Held only when something can reach it again. Without an undo manager
-        // there is no way back, so holding the recording would fill the hold with
-        // files nothing will ever restore — which is the whole of Clear History.
-        //
-        // A move that fails leaves the file where the record expects it and no
-        // record naming it, which orphan recovery would reimport as a fresh
-        // failed dictation. Delete it instead: the row still comes back, without
-        // the audio to retry.
+        // Delete instead of leaving unheld audio in place, which orphan recovery would reimport.
         let audioHeld = undoManager != nil
             && snapshot.audioRelativePath.map { AudioRecorder.holdDeletedAudio(relativePath: $0) } ?? false
         if let path = snapshot.audioRelativePath, !audioHeld { AudioRecorder.delete(relativePath: path) }
@@ -1478,14 +1161,7 @@ final class AppCoordinator: ObservableObject {
         return true
     }
 
-    /// Reinserts a deleted dictation. Registering the delete again from in here is
-    /// what gives redo, so ⇧⌘Z removes the row a second time.
     private func restore(_ snapshot: DeletedDictation, audioHeld: Bool, undoManager: UndoManager?) {
-        // What the move back reported, never what the hold reported. A recording
-        // held on the way out can still fail to come back — and a row carrying a
-        // path to a file that is not there offers a Retry whose only outcome is
-        // to report the recording gone, which is the case `keepingAudio` exists
-        // to keep off the row.
         let audioRestored = audioHeld
             && snapshot.audioRelativePath.map { AudioRecorder.restoreDeletedAudio(relativePath: $0) } ?? false
         let record = snapshot.makeRecord(keepingAudio: audioRestored)
@@ -1500,29 +1176,14 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    /// Redo's way back to the row undo has just restored.
-    ///
-    /// It looks the record up rather than holding it. An undo action outlives
-    /// what it describes, and between the restore and the redo either Clear
-    /// History or the expiry sweep — which runs on every presentation of the main
-    /// window — can delete that model; reading a deleted SwiftData model is a
-    /// trap, and `delete` reads one on its first line. A row already gone needs
-    /// no deleting, so redo does nothing rather than something dangerous.
+    /// Refetches by ID: Clear History or expiry may have deleted the model, which traps if read.
     private func deleteRestoredDictation(id: UUID, undoManager: UndoManager?) {
         let descriptor = FetchDescriptor<DictationRecord>(predicate: #Predicate { $0.id == id })
         guard let record = try? modelContext.fetch(descriptor).first else { return }
         delete(record, undoManager: undoManager)
     }
 
-    /// Removes every dictation except one still being transcribed, whose audio is
-    /// in use and which history does not show.
-    ///
-    /// Fetches its own records rather than being handed them, so that offering the
-    /// button costs nothing: Settings needs only the count, and holding the whole
-    /// store to produce it cost about 5 MB for the rest of the launch.
-    ///
-    /// Known and unfixed: this saves once per record. Only worth batching if a
-    /// large history makes it measurable.
+    /// Fetches directly so Settings avoids retaining the store (~5 MB). Saves once per record.
     func clearDictationHistory() {
         let transcribing = TranscriptionState.transcribing.rawValue
         let descriptor = FetchDescriptor<DictationRecord>(
@@ -1532,27 +1193,15 @@ final class AppCoordinator: ObservableObject {
         for record in records { delete(record) }
     }
 
-    /// Sweeps for the main window, which is where the result is seen.
-    ///
-    /// Launch is the only other moment this runs, and an always-on dictation app
-    /// launches at login and is relaunched by almost nobody — so on its own it
-    /// leaves entries past their date sitting in a list somebody is reading. The
-    /// retention period stays a floor either way: this can keep a dictation longer
-    /// than the setting asks, never delete one sooner.
     func discardExpiredDictations() {
         discardExpiredDictations(keptFor: preferences.retainedAudioRetention)
     }
 
-    /// The one place the sweep is reached from, so the guard cannot be forgotten
-    /// at a call site. Without `persistenceAvailable` the store that failed to
-    /// open has been replaced by an empty in-memory one, while the real history
-    /// and every retained recording are still on disk — a sweep against it finds
-    /// nothing referencing them and deletes the expired ones for real.
+    /// Must check `persistenceAvailable`: the fallback in-memory store would treat all on-disk audio as orphaned.
     private func discardExpiredDictations(keptFor retention: RetainedAudioRetention) {
         guard persistenceAvailable else { return }
         let discarded = historyMaintenance.discardExpiredDictations(keptFor: retention)
-        // A discarded record must not be left in hand: reading a deleted SwiftData
-        // model is a trap, and Retry on a resting pill reads this one.
+        // Clear before any resting-pill Retry reads a deleted SwiftData model.
         if let id = currentRecord?.id, discarded.contains(id) {
             currentRecord = nil
             currentRecording = nil
@@ -1583,21 +1232,12 @@ final class AppCoordinator: ObservableObject {
         mainWindowRequest = MainWindowRequest(destination: destination)
     }
 
-    /// Discards a request once the window has acted on it. One that outlives its
-    /// delivery is re-applied every time the window appears, so a single trip to
-    /// the key field would keep selecting that tab and taking focus.
+    /// Cleared after handling so re-showing the window does not re-select the tab.
     func consumeMainWindowRequest() {
         mainWindowRequest = nil
     }
 
-    /// Only a SwiftUI scene can create the Settings window, so the main window
-    /// hands its `openWindow` action over once it exists.
-    ///
-    /// Legacy: this used to be the only opener, which meant a session that never
-    /// showed the main window — a launch straight into setup, or into the menu bar
-    /// — had none, and every route into Settings did nothing and said nothing. The
-    /// menu bar extra registers one in `SceneOpeners` that does not wait for a
-    /// window, so that state is no longer reachable while the extra is shown.
+    /// Legacy: menu bar's `SceneOpeners` now handles windowless launches; kept as fallback.
     func registerSettingsWindowOpener(_ opener: @escaping @MainActor () -> Void) {
         settingsWindowOpener = opener
     }
@@ -1605,12 +1245,7 @@ final class AppCoordinator: ObservableObject {
     func openSettingsWindow(destination: MainWindowDestination) {
         selectMainWindowDestination(destination)
         NSApp.setActivationPolicy(.regular)
-        // The opener creates the scene if it does not exist yet; the
-        // notification is what orders an existing window front and carries the
-        // activation retries every other managed window already relies on.
-        // Either opener will do; the second is there for the sessions the first
-        // never reaches. Both create the same scene, and creating one that exists
-        // is a no-op.
+        // Openers create the scene; the notification orders an existing window front and retries activation.
         settingsWindowOpener?()
         SceneOpeners.shared.openSettingsWindow?()
         NotificationCenter.default.post(name: .openScriberSettingsWindow, object: nil)
@@ -1620,11 +1255,7 @@ final class AppCoordinator: ObservableObject {
         selectMainWindowDestination(destination)
         NSApp.setActivationPolicy(.regular)
         NotificationCenter.default.post(name: .openScriberMainWindow, object: nil)
-        // Every pill action arrives from a nonactivating panel, so Scriber has no
-        // activation for the cooperative `activate(from:)` inside `showWindow` to
-        // build on: that call reports success and macOS declines to honor it,
-        // leaving the window at the front of Scriber's own layer and no further.
-        // Ask outright, as the menu bar item and Command-comma both do.
+        // Pill actions come from a nonactivating panel, so cooperative `activate(from:)` is ignored.
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -1639,8 +1270,6 @@ final class AppCoordinator: ObservableObject {
         PillFitAudit.run(on: pill)
     }
 
-    /// Raises one limit-stopped ending, named as in `PillFitAudit.limitSamples`,
-    /// since reaching one by dictating takes the whole limit.
     func presentLimitStoppedPillForUITesting(_ name: String) {
         guard !servicesAllowed else { return }
         guard let sample = PillFitAudit.limitSamples.first(where: { $0.name == name }) else {
@@ -1659,9 +1288,7 @@ final class AppCoordinator: ObservableObject {
     }
 
     private func beginRecording(mode: RecordingMode) {
-        // The gate is already holding this start. Every path that refuses below
-        // has to hand it back: left holding one that never happened, it ignores
-        // every later dictation silently, with no pill and no log, until relaunch.
+        // Always release the gate on early return, or later dictations are silently ignored until relaunch.
         var handedOff = false
         defer { if !handedOff { _ = gate.apply(.startFailed) } }
 
@@ -1684,62 +1311,37 @@ final class AppCoordinator: ObservableObject {
         let afterMicrophoneTest = ContinuousClock().now
         pill.setPreferredScreen(PillController.screenHoldingPointer())
         let afterPillScreen = ContinuousClock().now
-        // Acknowledged on the press, never on the microphone, so the answer does
-        // not depend on what is plugged in. `-160` is the no-signal floor: the
-        // waveform draws flat until there is really something to draw, rather
-        // than claiming a level it cannot have yet.
+        // `-160` is the no-signal floor so the waveform renders flat before capture opens.
         recordingStartedAt = Date.now
         stoppedAtLimit = nil
         setPhase(.recording(mode: mode, elapsed: 0, untilLimit: Self.recordingLimit, level: -160))
         let afterPill = ContinuousClock().now
-        // After the pill, not before it. `NSSound.play` blocks for 8 ms with the
-        // speaker awake and 45-49 ms with it asleep — the amplifier powering up,
-        // which the note in `DictationFeedbackSoundPlayer` describes — and none of
-        // that is time the pill should be waiting behind. Still on the press and
-        // still ahead of the capture session, which is what the cue promises.
+        // Measured: after the pill because `NSSound.play` blocks 8 ms awake, 45-49 ms waking the speaker.
         playFeedback(.dictationStarted)
         let afterFeedback = ContinuousClock().now
-        // Everything the press waits through before the pill can be asked for,
-        // split by step. `pressToPill` is the number the user feels; the rest say
-        // which step owns it. `soundAfterPill` sits outside that number by
-        // design — it is work the press no longer waits through. Nothing here is
-        // on the recorder either: the capture session opens in the task below,
-        // after the pill is already up.
-        //
-        // Kept rather than retired with the fix it was written for. `pressToPill`
-        // is 8-19 ms in steady state and 37 on the first press of a cold process,
-        // down from 54-111, and every step in front of the pill is one somebody
-        // can put back without noticing — this is what says so.
+        // Measured: `pressToPillMs` is 8-19 ms warm (37 ms cold); keep this log to catch regressions.
         if let pressedAt = lastShortcutPressAt {
             Self.dictationLog.notice(
                 "dictation start pressToPillMs=\(pressedAt.duration(to: afterPill).pillMilliseconds, privacy: .public) permissionsMs=\(pressedAt.duration(to: afterPermissions).pillMilliseconds, privacy: .public) micTestMs=\(afterPermissions.duration(to: afterMicrophoneTest).pillMilliseconds, privacy: .public) pillScreenMs=\(afterMicrophoneTest.duration(to: afterPillScreen).pillMilliseconds, privacy: .public) soundAfterPillMs=\(afterPill.duration(to: afterFeedback).pillMilliseconds, privacy: .public)"
             )
             lastShortcutPressAt = nil
         }
-        // Do not: await this, or move it ahead of the pill. It is a network
-        // round trip, and nothing the press waits through may be one.
+        // Fire-and-forget; never block the pill on network setup.
         if reachability.hasNetworkRoute {
             let provider = preferences.transcriptionProvider
             Task { [scribe] in await scribe.prepareConnection(to: provider) }
         }
-        // Told at the press, not at the open. The tap machine reports another key
-        // being typed only while it is in held mode, so a mode arriving with the
-        // microphone left the whole start window deaf to `fn`+delete — the key
-        // this cancel exists for.
+        // Set mode at press, not open, so typing cancellation (e.g. fn+Delete) works while opening.
         shortcuts.setMode(mode == .held ? .held : .locked)
         handedOff = true
         startInputVolumeCheck()
-        // Never canceled, and never more than one: the gate only begins a start
-        // from idle, and it leaves idle here until this task answers. Canceling
-        // would not interrupt the session opening anyway — it would only risk
-        // skipping the answer, which is the one thing that wedges the gate.
+        // Never cancel: canceling would not stop session open and could skip `.sessionOpened`/`.startFailed`, wedging the gate.
         Task { [weak self] in
             guard let self else { return }
             do {
                 try await recorder.start(selection: preferences.audioInputSelection)
                 apply(gate.apply(.sessionOpened))
-            // Not this dictation's mute, which was never begun — a previous
-            // one's pending unmute, which the failure would otherwise strand.
+            // Clears any pending unmute carried over from the previous dictation.
             } catch AudioRecorderError.inputUnavailable(let name) {
                 _ = gate.apply(.startFailed)
                 endOtherAudioMuting()
@@ -1753,9 +1355,6 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    /// The microphone is open, so the recording can start describing itself: the
-    /// timer counts from here rather than from the press, and the meter has
-    /// something real to report.
     private func beginMetering(mode: RecordingMode) {
         if preferences.muteOtherAudioWhileDictating { beginOtherAudioMuting() }
         shortcuts.setMode(mode == .held ? .held : .locked)
@@ -1770,14 +1369,7 @@ final class AppCoordinator: ObservableObject {
         startMeter()
     }
 
-    /// Reads the input volume beside the dictation rather than in front of it.
-    ///
-    /// No deadline. The read is 0.006 ms plus a property read in the ordinary
-    /// case, but `coreaudiod` can take seconds when its registry has gone cold,
-    /// and a refusal even that late still beats the failure this exists to
-    /// prevent: a long dictation spoken into an input that records nothing. What
-    /// it must never do is act on a dictation that has already ended, which is
-    /// what `refuseForZeroInputVolume` checks.
+    /// Runs concurrently: usually 0.006 ms, but cold `coreaudiod` can stall for seconds.
     private func startInputVolumeCheck() {
         pendingInputVolumeReading = nil
         let selection = preferences.audioInputSelection
@@ -1793,17 +1385,11 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    /// Cancels through the gate rather than around it, so the start machinery is
-    /// left in the state every other cancellation leaves it in.
     private func refuseForZeroInputVolume() {
         guard case .recording = phase else { return }
         refusesForZeroInputVolume = true
         apply(gate.apply(.cancelRequested))
-        // Do not: leave the report to whichever branch the gate took. A refusal
-        // this early usually lands while the capture session is still opening,
-        // which the gate answers by abandoning it — a path that returns to idle
-        // in silence and never reaches `cancelRecording`. The pill flashed and
-        // vanished with nothing said.
+        // Needed when the session is still opening: the gate abandons silently without calling `cancelRecording`.
         guard refusesForZeroInputVolume else { return }
         refusesForZeroInputVolume = false
         presentZeroInputVolume()
@@ -1816,24 +1402,14 @@ final class AppCoordinator: ObservableObject {
         setPhase(.inputVolumeZero)
     }
 
-    /// The gesture ending this dictation arrived before the microphone opened, so
-    /// the file holds nothing. Closed without ever being shown, which is what a
-    /// recording too short to have captured anything already gets.
     private func abandonOpenedSession() {
         recorder.cancel()
-        // Do not: return to idle over a notice that is already up. A dictation
-        // refused for a zero input volume is cancelled while its session is still
-        // opening, so this runs tens of milliseconds later, when that session
-        // finally opens — and it was wiping the pill the refusal had just put up,
-        // leaving a flash the user caught about one time in fifteen.
+        // Do not wipe `.inputVolumeZero` when a refused session finishes opening.
         if case .inputVolumeZero = phase { return }
         feedbackSounds.fadeOut()
         returnToIdle()
     }
 
-    /// Whether two phases are the same recording differing only in the numbers
-    /// the meter refreshes. Anything else — starting, locking, stopping — is a
-    /// change this object's observers can see, and publishes.
     private static func differsOnlyByMeter(_ lhs: AppPhase, _ rhs: AppPhase) -> Bool {
         guard case .recording(let lhsMode, _, _, _) = lhs,
               case .recording(let rhsMode, _, _, _) = rhs
@@ -1849,26 +1425,17 @@ final class AppCoordinator: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { return }
                 let now = ContinuousClock().now
-                // Counted from the first sample buffer, not from the capture
-                // session reporting itself running. Measured: those can be 1.9 s
-                // apart while coreaudiod rebuilds its component registry behind a
-                // process tap being created, and the microphone's output is
-                // dropped for the whole gap — so counting from the open would
-                // show seconds of recording that are not in the file.
+                // Measured: count from first sample buffer, not session open (cold coreaudiod can drop audio for up to 1.9 s).
                 let firstAudioAt = recorder.firstAudioArrival()
                 let elapsed = firstAudioAt.map { $0.duration(to: now).timeInterval } ?? 0
-                // The gap the user feels as a dead pill, said once per dictation.
-                // Normally 10-60 ms; the pathology it names is a whole second.
+                // Normally 10-60 ms; large values point to the cold coreaudiod drop.
                 if let firstAudioAt, !reportedFirstAudio {
                     reportedFirstAudio = true
                     Self.dictationLog.notice(
                         "dictation capture firstAudioAfterOpenMs=\(openedAt.duration(to: firstAudioAt).pillMilliseconds, privacy: .public)"
                     )
                 }
-                // Do not: move the limit onto the audio's clock. A recording whose
-                // microphone never delivers anything would sit open forever at
-                // 0:00. The pill counts down on this clock too, so its 0:00 is
-                // the stop rather than up to a couple of seconds after it.
+                // Keep the limit on the open clock so a silent/dead mic cannot stay open forever.
                 let untilLimit = Self.recordingLimit - openedAt.duration(to: now).timeInterval
                 let level = recorder.updateMeter()
                 let currentMode: RecordingMode
@@ -1899,9 +1466,7 @@ final class AppCoordinator: ObservableObject {
             } catch {
                 playLimitStopCue()
                 shortcuts.setMode(.idle)
-                // A recording too short to have captured anything can fail inside
-                // AVFoundation rather than coming back empty, and it reaches here.
-                // The press was still a misclick, so it still says nothing.
+                // Very short misclicks can throw in AVFoundation instead of returning empty.
                 guard !RecordingCancellationPolicy.isMisclick(elapsed: elapsed) else {
                     feedbackSounds.fadeOut()
                     returnToIdle()
@@ -1912,9 +1477,7 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    /// A limit stop sounds at the stop rather than at the ending, since the user
-    /// may be anywhere by then, and after the microphone has closed so the cue
-    /// cannot land in the recording.
+    /// Plays after closing the mic so the cue does not record into the file.
     private func playLimitStopCue() {
         guard stoppedAtLimit != nil, preferences.playDictationFeedbackSounds else { return }
         feedbackSounds.play(.dictationDidNotLand)
@@ -1922,19 +1485,13 @@ final class AppCoordinator: ObservableObject {
 
     private func finishRecording(_ completed: CompletedRecording) {
         do {
-            // A press this brief was never a dictation attempt, so it gets no
-            // correction. The start cue fades rather than stopping dead — cutting
-            // it makes a slipped finger crack the speaker.
+            // Fade out rather than cutting to avoid a speaker pop.
             guard !RecordingCancellationPolicy.isMisclick(elapsed: completed.duration) else {
                 AudioRecorder.delete(relativePath: completed.relativePath)
                 feedbackSounds.fadeOut()
                 returnToIdle()
                 return
             }
-            // Nothing crossed the signal threshold, so there is nothing to
-            // transcribe and no credit to spend — but say so rather than
-            // discarding in silence, which makes a muted or wrong input look
-            // exactly like not having spoken.
             guard completed.detectedSignal else {
                 AudioRecorder.delete(relativePath: completed.relativePath)
                 guard RecordingCancellationPolicy.reportsMissingAudio(
@@ -1979,31 +1536,19 @@ final class AppCoordinator: ObservableObject {
         let run = transcriptionRun
         liveTranscriptionRun = run
         liveTranscriptionDelivery = delivery
-        // A fresh run retires the previous offer. Without this a cancellation
-        // whose pill has already timed out silences the next transcription of the
-        // same recording, which then finishes without ever taking its pill down.
+        // Clear prior offer so a timed-out cancel cannot silence a new run of the same recording.
         canceledTranscription = nil
         defer {
             silencedRuns.remove(run)
-            // Only the run still in charge may put the app back to rest. A
-            // canceled run finishes after the user has moved on — often into
-            // another dictation — and `shortcuts.setMode(.idle)` from one of those
-            // takes the live recording's shortcut monitor out from under it, so a
-            // held key stops meaning stop when released.
+            // Only the live run restores idle shortcut mode, and only when the gate is idle
+            // (a newer recording may already own the monitor while `liveTranscriptionRun` lags).
             if liveTranscriptionRun == run {
                 liveTranscriptionRun = nil
                 liveTranscriptionDelivery = nil
                 retryingRecordID = nil
-                // Being the newest transcription is not enough: a dictation that
-                // is still recording has not reached this stage at all, so it
-                // leaves `liveTranscriptionRun` naming the abandoned run while
-                // owning the monitor. Ask the gate, which knows about both.
                 if gate.isIdle { shortcuts.setMode(.idle) }
             }
         }
-        // Knowable before a request is built, so nothing is sent and nothing is
-        // spent. Three attempts and eight seconds of backoff cannot reach a
-        // network that is not there; they only delay saying so.
         guard reachability.hasNetworkRoute else {
             Self.dictationLog.notice("dictation refused run=\(run, privacy: .public) reason=noRoute")
             record.transcriptionState = .failed
@@ -2035,17 +1580,13 @@ final class AppCoordinator: ObservableObject {
                     self.setPhase(.transcribing(attempt: attempt, retryDelay: delay))
                 }
             } permitsRetry: { [weak self] in
-                // A route lost mid-transcription ends the attempts too. The one
-                // already sent may still answer; a fresh one cannot.
                 await MainActor.run {
                     guard let self else { return false }
                     return !self.isSilenced(run: run) && self.reachability.hasNetworkRoute
                 }
             }
 
-            // Nothing may `await` between reading the cancellation and writing
-            // down what it decides. Both run on the main actor, so a Recover
-            // arriving in such a gap would act on an outcome not yet stored.
+            // Do not `await` between checking `isSilenced` and recording the parked outcome.
             let normalized = TranscriptContent.normalized(result.text)
             if isSilenced(run: run) {
                 if let normalized {
@@ -2058,10 +1599,7 @@ final class AppCoordinator: ObservableObject {
                     canceledTranscription?.outcome = .transcript(normalized)
                     Self.dictationLog.notice("dictation parked run=\(run, privacy: .public) outcome=transcript")
                 } else {
-                    // Kept as a canceled row holding its audio rather than
-                    // discarded the way an uncanceled empty result is: See
-                    // History has to find something, and Retry there transcribes
-                    // like any other row instead of replaying a lost verdict.
+                    // Keep as canceled with audio so See History finds a retryable row.
                     record.transcriptionState = .canceled
                     canceledTranscription?.outcome = .noWords
                     Self.dictationLog.notice("dictation parked run=\(run, privacy: .public) outcome=noWords")
@@ -2074,16 +1612,8 @@ final class AppCoordinator: ObservableObject {
                 return
             }
 
-            // The pill goes first, before anything is written down. Two saves and
-            // a synchronous file delete used to run in front of it, and with a
-            // history of any size each save re-runs the window's unbounded
-            // queries on this thread — which both delayed the dismissal and ate
-            // its fade, since an animation whose main thread is blocked draws no
-            // intermediate frames. Nothing here has to reach disk before the pill
-            // leaves; the record is held in memory either way.
+            // Dismiss the pill before SwiftData saves and file deletion so heavy queries cannot delay the fade.
             let transcriptReady = ContinuousClock().now
-            // A limit-stopped dictation is never pasted: it is the one ending
-            // where the user may not be at the cursor, or at the Mac at all.
             let pastes = delivery == .automaticPaste && stoppedAtLimit == nil
             if pastes { setPhase(.idle) }
             Self.dictationLog.notice(
@@ -2099,8 +1629,6 @@ final class AppCoordinator: ObservableObject {
             try modelContext.save()
             let saveMs = writeStarted.elapsedMilliseconds
 
-            // Off this thread. Removing a file is not something a dictation waits
-            // on and not something the pill's fade should be blocked behind.
             let retiredAudio = recording.relativePath
             Task.detached(priority: .utility) { AudioRecorder.deleteOffMainThread(relativePath: retiredAudio) }
             Self.dictationLog.notice(
@@ -2122,9 +1650,6 @@ final class AppCoordinator: ObservableObject {
                 Task { [weak self] in await self?.refreshSubscriptionUsage() }
             }
         } catch {
-            // Canceled and then failed. Same rule as a canceled success: write
-            // it down, say nothing. The row keeps its audio, so Recover — or
-            // Retry in History later — can transcribe it afresh.
             if isSilenced(run: run) {
                 record.transcriptionState = .canceled
                 record.errorMessage = error.localizedDescription
@@ -2138,22 +1663,12 @@ final class AppCoordinator: ObservableObject {
             record.errorMessage = error.localizedDescription
             try? modelContext.save()
             if let scribeError = error as? ScribeError, scribeError.invalidatesAPIKey {
-                // One refused request is not a dead key, and marking it invalid
-                // here blocks every later dictation before it can find out
-                // otherwise. `validateStoredAPIKey` costs no credit and is the
-                // only thing that writes `.invalid`; its own refresh raises the
-                // credentials pill if the key really is gone.
+                // Do not mark `.invalid` directly from one failed request; `validateStoredAPIKey` confirms without spending credit.
                 setPhase(.transcriptionFailed(error.localizedDescription))
                 validateStoredAPIKey()
             } else if case ScribeError.insufficientCredits = error {
                 preferences.apiCreditsExhausted = true
-                // Do not: read this back out of `credentialReadiness`. That goes
-                // through `creditsWarningApplies`, which drops the exhaustion once
-                // the cached `resetAt` is behind now — so the readiness set on the
-                // line above came back `.ready`, and the pill answered a failed
-                // dictation with "Ready" and "Scriber is ready to dictate." The
-                // request that just came back refused is the evidence here, not
-                // a date fetched at some earlier point.
+                // Assign `.creditsExhausted` directly: `credentialReadiness` ignores exhaustion past cached `resetAt`.
                 lastObservedCredentialReadiness = .creditsExhausted
                 setPhase(.credentialsUnusable(.creditsExhausted))
             } else {
@@ -2162,36 +1677,14 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    /// The provider returned a transcript with no words in it. The dictation is
-    /// discarded, since an empty history row would be noise, but not silently: a
-    /// dead or wrongly selected input is the likeliest cause and the user needs to
-    /// be able to tell "no words" from "nothing happened".
-    /// Hands a finished transcript to whatever holds the cursor. Reached both by
-    /// a dictation that ran to completion and by Recover on one that was
-    /// canceled after its transcript had already arrived — the target is
-    /// resolved here rather than when the recording started, so Recover lands
-    /// the text wherever the user is standing when they press it.
-    /// Callers take the pill down *before* awaiting this. Transcription is over
-    /// the moment the text comes back, and putting `setPhase(.idle)` inside here
-    /// left it behind an `await`: the pill could not begin leaving until the
-    /// executor came back round, which is a delay between the text landing and
-    /// the pill going that was not there before.
+    /// Callers must dismiss the pill (`setPhase(.idle)`) before awaiting so fade starts immediately.
     private func deliverTranscript(_ transcript: String, record: DictationRecord) async {
-        // The caller set the phase to idle before awaiting this, so the pill is
-        // already gone and nothing else left says a dictation is still finishing.
-        // Without this flag `phase.acceptsRecordingStart` lets a press through
-        // for the whole delivery — a fifth of a second when it lands, and the
-        // full confirmation second when it does not, which is the window before
-        // the recovery panel appears. A dictation must not begin inside it.
+        // Keeps shortcut presses blocked while `phase` is already `.idle` during paste delivery.
         isDeliveringTranscript = true
         defer { isDeliveringTranscript = false }
         let deliveryStarted = ContinuousClock().now
         let delivery = await paste.insert(transcript)
-        // The whole delivery as the user experiences it: from the pill
-        // leaving to the outcome being known. `PasteService`'s `elapsedMs`
-        // covers only the keystroke onwards, so a delivery made slow by
-        // target discovery rather than by the destination shows up here and
-        // nowhere else — which is what this measured when it was added.
+        // Covers target discovery + paste; `PasteService`'s `elapsedMs` starts at the keystroke.
         Self.deliveryLog.notice(
             "delivery handoff idleToOutcomeMs=\(deliveryStarted.duration(to: ContinuousClock().now).pillMilliseconds, privacy: .public)"
         )
@@ -2199,32 +1692,18 @@ final class AppCoordinator: ObservableObject {
         case .inserted:
             record.deliveryState = .pasted
             returnToIdle()
-            // After the pill rather than before. Measured at 1 ms against a
-            // history of 1,255 dictations, so this is ordering for its own
-            // sake — UI first, disk second — not a fix for anything.
+            // After `returnToIdle()` for UI-first ordering (measured ~1 ms at 1,255 rows).
             try? modelContext.save()
         case .refusedSecureField:
             copy(record)
             try? modelContext.save()
-            // This one does sound. Every other delivery outcome is either
-            // what the user asked for or a reminder they forgot a cursor;
-            // this is Scriber declining to do what was asked, next to a
-            // password box, and it deserves the same alert the other
-            // warnings use.
+            // Secure-field refusal warrants an alert cue, unlike missing-cursor reminders.
             playFeedback(.dictationDidNotLand)
             setPhase(.dictationBlockedBySecureField(
                 text: transcript,
                 message: "Secure field detected, not pasted. Paste with ⌘V if you wish."
             ))
         case .noEditableTarget(let message), .failed(let message):
-            // Nothing took the transcript, so it is still on the clipboard
-            // where `PasteService` left it. `copy` records that in history
-            // and makes the clipboard state explicit rather than implied.
-            //
-            // No sound. This is a reminder that the user forgot a cursor,
-            // not a warning that something went wrong, and the pill is a
-            // large tinted panel that sits for five seconds. Sound is kept
-            // for the outcomes the user could not have caused.
             copy(record)
             record.errorMessage = message
             try? modelContext.save()
@@ -2246,17 +1725,11 @@ final class AppCoordinator: ObservableObject {
         endOtherAudioMuting()
         pill.setPreferredScreen(nil)
         shortcuts.setMode(.idle)
-        // A deliberate retry is always answered. Its duration says nothing about
-        // intent — the recording was made at some earlier time, and pressing
-        // Retry is the question being asked now.
         guard !wasRetry else {
             playFeedback(.dictationDidNotLand)
             setPhase(.retryFoundNoWords)
             return
         }
-        // Short enough to have been a change of mind: the natural end of a held
-        // dictation is letting go, and being told there were no words in one is
-        // an answer to a question the user withdrew.
         guard RecordingCancellationPolicy.reportsMissingSpeech(elapsed: duration) else {
             Self.dictationLog.notice("dictation noWords closed quietly")
             feedbackSounds.fadeOut()
@@ -2274,9 +1747,6 @@ final class AppCoordinator: ObservableObject {
 
     private func cancelRecording() {
         guard case .recording = phase else { return }
-        // Do not: keep this recording. An input whose volume is zero has nothing
-        // in it worth retrying, whatever its first seconds happened to capture
-        // while the audio unit was still awake.
         if refusesForZeroInputVolume {
             refusesForZeroInputVolume = false
             meterTask?.cancel()
@@ -2292,8 +1762,7 @@ final class AppCoordinator: ObservableObject {
         endOtherAudioMuting()
         if elapsed < RecordingCancellationPolicy.recoveryThreshold {
             recorder.cancel()
-            // `fn` doubles as the modifier half of other shortcuts, so this fires on
-            // presses aimed at something else entirely. Those close in silence.
+            // `fn` doubles as a modifier, so misclicks close silently.
             guard !RecordingCancellationPolicy.isMisclick(elapsed: elapsed) else {
                 feedbackSounds.fadeOut()
                 returnToIdle()
@@ -2322,15 +1791,8 @@ final class AppCoordinator: ObservableObject {
         apply(gate.apply(.cancelRequested))
     }
 
-    /// The input device went away while the microphone was open. AVFoundation
-    /// closes the file itself when that happens and reports it finished, so the
-    /// dictation ends here rather than running on against an input that is gone
-    /// — and what was captured is kept and offered, because the words already
-    /// spoken are the whole of what the user wanted from it.
     private func endDictationLosingItsInput(_ completed: CompletedRecording?, deviceName: String) {
         guard case .recording = phase else {
-            // A stop or a cancel got here first and owns this dictation's ending.
-            // Only a recording still on screen has anything left to end.
             if let completed { AudioRecorder.deleteOffMainThread(relativePath: completed.relativePath) }
             return
         }
@@ -2340,31 +1802,13 @@ final class AppCoordinator: ObservableObject {
         endOtherAudioMuting()
         shortcuts.setMode(.idle)
         pill.setPreferredScreen(nil)
-        // Known and unfixed: this cue makes macOS wash the whole screen white for
-        // about a second — a 32% white layer over everything, menu bar included,
-        // rising in 66 ms and fading over 600. It is macOS's own doing and is left
-        // alone rather than suppressed. Measured on a screen recording, and
-        // isolated by elimination: it needs Scriber dictating (an input device
-        // dying under the Settings meter draws nothing), it is not the mute tap
-        // (off throughout), and turning **Play sounds while dictating** off stops
-        // it every time. An alert on a healthy route does not do it, so what draws
-        // it is this cue reaching an audio route that is collapsing — which is
-        // every disconnect, because the output goes with the input on one headset.
-        //
-        // Every ending but a cancellation reaches the same alert, so this is not
-        // the only way to see it: no words or no signal on a headset that is
-        // disconnecting gets there too. Accepted deliberately — playing a sound
-        // the user chose away from is the worse of the two.
+        // Measured: playing this alert as a Bluetooth route collapses flashes the screen 32% white
+        // (~1 s, macOS bug). Accepted so audio feedback still respects user preferences.
         playFeedback(.dictationDidNotLand)
         Self.dictationLog.notice(
             "dictation ended by device kept=\(completed != nil, privacy: .public)"
         )
 
-        // Judged by the same thresholds as every other recording: a partial too
-        // brief or too quiet to transcribe is not made offerable by the reason it
-        // ended. It is still said out loud, where a slipped finger is not — a
-        // device that vanished is not something the user did, and silence leaves
-        // them pressing the shortcut again into the same dead input.
         guard let completed,
               !RecordingCancellationPolicy.isMisclick(elapsed: completed.duration),
               completed.detectedSignal
@@ -2424,13 +1868,8 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    /// Escape during transcription. The request already sent is left alone —
-    /// the provider bills it whether or not the answer is read — but no further
-    /// attempt is made, and whatever comes back is parked rather than delivered.
     private func cancelTranscriptionInFlight() {
-        // A live run is required, not merely a pill that says there is one.
-        // Offering Recover against a request that already finished leaves the
-        // button waiting on something that will never call back.
+        // Require a live run, not just `.transcribing`, or Recover would wait forever.
         guard case .transcribing = phase, let record = currentRecord,
               let run = liveTranscriptionRun else {
             returnToIdle()
@@ -2442,17 +1881,12 @@ final class AppCoordinator: ObservableObject {
         Self.dictationLog.notice(
             "dictation canceled run=\(run, privacy: .public) delivery=\(self.liveTranscriptionDelivery == .copy ? "copy" : "paste", privacy: .public)"
         )
-        // Recorded now rather than when the request lands, so a quit in between
-        // leaves a canceled row holding its audio instead of a transcribing one.
+        // Persist before returning so quitting mid-request leaves `.canceled`, not `.transcribing`.
         record.transcriptionState = .canceled
         record.errorMessage = "Canceled before the transcript arrived."
         try? modelContext.save()
 
-        // A History retry was only ever going to reach the clipboard, and the user
-        // canceling one is looking at the window that holds the row. There is no
-        // paste to prevent and nothing to offer, so it stops in silence and the
-        // row's own Retry stays where it is. The request still finishes and still
-        // writes what it got.
+        // History retries target the clipboard with the row already visible; no Recover pill needed.
         guard liveTranscriptionDelivery != .copy else {
             returnToIdle()
             canceledTranscription = CanceledTranscription(
@@ -2470,9 +1904,6 @@ final class AppCoordinator: ObservableObject {
         setPhase(.canceledTranscript)
     }
 
-    /// The Recover button, for both kinds of cancellation. A dictation canceled
-    /// before its request went out has only one thing it can do; one canceled
-    /// after has four, decided by `CanceledTranscriptionOutcome`.
     private func recoverCanceledDictation() {
         guard let record = currentRecord, let recording = currentRecording else {
             showMessage("Recording unavailable")
@@ -2486,12 +1917,7 @@ final class AppCoordinator: ObservableObject {
             "dictation recover run=\(canceled.run, privacy: .public) outcome=\(canceled.outcome.label, privacy: .public)"
         )
         switch canceled.outcome.recovery {
-        // Clearing this un-silences the request still in flight: the next thing
-        // it does reaches the pill normally, and it delivers as it always would.
         case .waitForTranscript:
-            // Only worth waiting for while the run is still going. If it ended
-            // without recording its outcome, transcribe afresh rather than sit on
-            // a Transcribing… pill nothing will ever take down.
             guard liveTranscriptionRun == canceled.run else {
                 canceledTranscription = nil
                 retranscribeCanceledDictation(record)
@@ -2504,9 +1930,7 @@ final class AppCoordinator: ObservableObject {
             try? modelContext.save()
             retryingRecordID = record.id
             shortcuts.setMode(.busy)
-            // The phase Escape interrupted, not a fabricated first attempt. A run
-            // on its third attempt drew the compact pill for one moment and the
-            // real one the next, which read as the pill breaking.
+            // Restore the interrupted phase instead of resetting the pill to attempt 1.
             setPhase(canceled.interruptedPhase)
         case .deliver(let transcript):
             canceledTranscription = nil
@@ -2531,9 +1955,7 @@ final class AppCoordinator: ObservableObject {
         record.transcriptionState = .transcribing
         record.errorMessage = nil
         try? modelContext.save()
-        // Marks the record as a deliberate re-transcription rather than a fresh
-        // one, so history keeps showing the row it already had instead of hiding
-        // it for the duration. Cleared by `transcribeCurrentRecord`.
+        // Keeps the existing row visible in History during re-transcription; cleared in `transcribeCurrentRecord`.
         retryingRecordID = record.id
         shortcuts.setMode(.busy)
         setPhase(.transcribing(attempt: 1, retryDelay: nil))
@@ -2570,15 +1992,9 @@ final class AppCoordinator: ObservableObject {
             return false
         }
         let readiness = credentialReadiness
-        // Exhausted credits do not refuse a dictation, for the same reason being
-        // offline does not: the recording is worth taking whether or not it can
-        // be transcribed now, and it is kept in History to be retried when it
-        // can. Refusing here also meant a cached reading could lock the user out
-        // of an account whose credits had already reset, since nothing recomputes
-        // it on a clock.
+        // Allow dictating when credits are exhausted so audio is saved for retry (and stale `resetAt` never locks out).
         guard readiness.isReady || readiness == .creditsExhausted else {
-            // An attempted dictation always reports its own blocker, even while a
-            // permission problem is outranking the credential pill elsewhere.
+            // Explicit attempt surfaces credential issues even while permission recovery outranks them passively.
             credentialRecoveryPresentationPending = false
             lastObservedCredentialReadiness = readiness
             setPhase(.credentialsUnusable(readiness))
@@ -2607,10 +2023,6 @@ final class AppCoordinator: ObservableObject {
         setPhase(.permissionsRequired(permissionReadiness.missingPermissions))
     }
 
-    /// A dictation that ended with no history row behind it. Every caller is a
-    /// failure before `finishRecording` inserts one, so there is nothing to
-    /// retry and nothing for See History to open — which is why this is a
-    /// `.dictationFailed` and not the transcription failure it used to be.
     private func showFailure(_ message: String, playTerminalFeedback: Bool = true) {
         endOtherAudioMuting()
         if playTerminalFeedback { playFeedback(.dictationDidNotLand) }
@@ -2618,20 +2030,8 @@ final class AppCoordinator: ObservableObject {
         setPhase(.dictationFailed(message))
     }
 
-    /// The whole of what an error has to say, because this pill is the only place
-    /// it will ever be said.
-    ///
-    /// Platform: `localizedDescription` is a *title* on the system's own errors.
-    /// AVFoundation answers a recording that could not start with "Cannot
-    /// Record" and puts the sentence explaining it in
-    /// `localizedRecoverySuggestion`, so passing the description alone shows
-    /// nine characters of nothing.
-    ///
-    /// Measured: `localizedFailureReason` is deliberately not used. Cocoa builds
-    /// its description out of the reason already — error 513 reads "The file
-    /// couldn't be saved because you don't have permission" against a reason of
-    /// "You don't have permission" — so appending it says the same thing twice.
-    /// Only the recovery suggestion adds anything, on both families.
+    /// Platform: system errors put only a title in `localizedDescription` and details in `localizedRecoverySuggestion`.
+    /// Measured: skip `localizedFailureReason` — Cocoa already embeds it in `localizedDescription`.
     private func failureText(for error: Error) -> String {
         let error = error as NSError
         let description = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2644,13 +2044,9 @@ final class AppCoordinator: ObservableObject {
 
     private func playFeedback(_ cue: DictationFeedbackCue) {
         guard preferences.playDictationFeedbackSounds else { return }
-        // A limit-stopped dictation already sounded this at the stop.
         guard !(cue == .dictationDidNotLand && stoppedAtLimit != nil) else { return }
-        // Do not: play the system alert while the mute is still up. macOS renders
-        // it in another process, so the tap silences it — and after a Bluetooth
-        // dictation the mute holds two seconds, long enough for an offline or
-        // no-words failure to land inside it. Played early, it would come out
-        // through the headset's trip out of call mode anyway.
+        // Defer alert while muted: macOS renders it out-of-process so the tap silences it
+        // (up to 2 s restore delay after Bluetooth input).
         if cue == .dictationDidNotLand, pendingUnmute != nil {
             alertAwaitingUnmute = true
             return
@@ -2658,9 +2054,6 @@ final class AppCoordinator: ObservableObject {
         feedbackSounds.play(cue)
     }
 
-    /// Asks for System Audio Recording at the moment the user opts in, rather
-    /// than during their next dictation — where the prompt arrives with the
-    /// shortcut still held down and the answer is owed before anything moves.
     func requestOtherAudioAccess() {
         Task.detached {
             let status = OtherAudioMuteService.requestAccess()
@@ -2672,28 +2065,14 @@ final class AppCoordinator: ObservableObject {
     }
 
     private func beginOtherAudioMuting() {
-        // A dictation starting inside the settle delay keeps the tap it already
-        // has, rather than tearing one down and building another.
         pendingUnmute?.cancel()
         pendingUnmute = nil
         alertAwaitingUnmute = false
-        // Behind the recording rather than in front of it: building the tap is a
-        // chain of blocking Core Audio calls, and a mute that is slow or fails
-        // has no claim on how soon the pill appears.
-        //
-        // Known and unfixed: behind the recording is not clear of it. Building
-        // the tap takes 40-180 ms with coreaudiod warm and about 1.9 s when its
-        // component registry has gone cold, and for most of that longer window
-        // the capture session drops the microphone's output — the file comes
-        // back short by the same amount, so the user loses whatever they said.
-        // Measured twice in three days of logs. `firstAudioAfterOpenMs` in the
-        // dictation log is what names the next occurrence; nothing is known yet
-        // about how to make the cold build cheap.
+        // Measured: building the tap takes 40-180 ms warm (~1.9 s cold `coreaudiod`), during which
+        // capture can drop audio. Runs async so it never delays the pill; see `firstAudioAfterOpenMs`.
         Task { [weak self] in
             guard let self else { return }
             let outcome = await otherAudioMuting.beginMuting()
-            // The Core Audio status, so a mute that quietly does nothing can be told
-            // from one that works. Nothing here reads or reports any audio.
             switch outcome {
             case .muted, .alreadyMuted:
                 Self.permissionLog.notice(
@@ -2701,19 +2080,14 @@ final class AppCoordinator: ObservableObject {
                 )
                 otherAudioMuteStatus = nil
             case .unavailable(let status):
-                // Nothing on screen: the audio that failed to stop is audible, and a
-                // warning about it tells the user what they are already hearing.
                 Self.permissionLog.error("mute: refused status=\(status, privacy: .public)")
             }
         }
     }
 
-    /// The mute outlasts the recording by a moment, so other apps do not come
-    /// back in the same instant the input stream closes.
     private func endOtherAudioMuting() {
         pendingUnmute?.cancel()
-        // Do not: hold a pending unmute with the setting off. There is no tap to
-        // outlast, and it would hold back the did-not-land cue for nothing.
+        // Do not hold a pending unmute when disabled or it delays did-not-land alerts.
         guard preferences.muteOtherAudioWhileDictating else {
             restoreOtherAudio()
             return
@@ -2743,8 +2117,7 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    /// Termination has no later turn to finish in, so this one blocks. A tap that
-    /// outlives the process leaves the Mac silent with nothing left to fix it.
+    /// Synchronous because termination has no next turn; a leaked tap leaves the Mac silent.
     private func restoreOtherAudioBeforeTerminating() {
         pendingUnmute?.cancel()
         pendingUnmute = nil
@@ -2779,37 +2152,17 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    /// Takes down a notice about a dictation that already ended, because the
-    /// action it offered has just been taken and the window answers it from here.
-    ///
-    /// Only the pill's own actions reach this. Command-comma, the menu bar item,
-    /// and the toolbar's warning open the same windows and leave the pill alone:
-    /// opening a window says nothing about the dictation a notice reports, and a
-    /// canceled-dictation pill would otherwise have its Undo thrown away by a
-    /// trip to Settings.
-    ///
-    /// A dictation still in flight is never ended here, so do not drop the guard.
-    /// `returnToIdle` takes the pill down and leaves the recorder running, and the
-    /// next press then stops and transcribes the orphan.
+    /// Guarded on `gate.isIdle` so `returnToIdle()` never drops the pill under an active recording.
     private func retireRestingNotice() {
         guard gate.isIdle else { return }
         returnToIdle()
     }
 
-    /// When the press that began this dictation arrived.
-    ///
-    /// The cancellation thresholds count from the press, not from the microphone
-    /// opening, and they cannot read `phase` — the meter no longer publishes into
-    /// it, so its elapsed time is frozen at the last material change. The pill
-    /// keeps its own clock, which is what the user sees.
+    /// Stamped at press: cancellation thresholds cannot read `phase`, whose elapsed freezes during metering.
     private var recordingStartedAt: Date?
 
-    /// When the press that is about to open a dictation arrived. Diagnostic only,
-    /// and read once — see the start timing line in `beginRecording`.
     private var lastShortcutPressAt: ContinuousClock.Instant?
 
-    /// Whether a finished dictation is still being handed to another app. True
-    /// only between the pill leaving and the delivery outcome being known.
     private var isDeliveringTranscript = false
 
     private var elapsedSincePress: TimeInterval {
@@ -2821,17 +2174,13 @@ final class AppCoordinator: ObservableObject {
         recordingStartedAt = nil
         stoppedAtLimit = nil
         endOtherAudioMuting()
-        // The parked outcome belongs to the pill that offered Recover. Once that
-        // pill is gone the row in history is the only route back, which is the
-        // point: nothing about a cancellation is remembered beyond the offer.
         canceledTranscription = nil
         pill.setPreferredScreen(nil)
         shortcuts.setMode(.idle)
         setPhase(.idle)
     }
 
-    /// A notice that times out leaves `phase` as it was, so an update step that
-    /// only waited on the user is retired here as well as in `setPhase`.
+    /// Auto-dismiss leaves `phase` unchanged, so retire non-working update steps here too.
     private func pillPresentationChanged(_ presented: Bool) {
         isPillPresented = presented
         if !presented, case .update(let step) = phase, !step.isWorking {
@@ -2840,32 +2189,19 @@ final class AppCoordinator: ObservableObject {
     }
 
     private func setPhase(_ phase: AppPhase) {
-        // Do not: retire before this phase is set. Retiring ends the flow, and an
-        // ended flow asks for `.idle` while `.update` is still the phase, which
-        // would land on top of the phase being set here.
+        // Defer retirement until after setting `phase`, or ending the flow writes `.idle` over the new phase.
         let retiresUpdate: Bool = {
             guard case .update(let step) = self.phase, !step.isWorking else { return false }
             return !phase.isUpdate
         }()
         defer { if retiresUpdate { onUpdatePillRetired?() } }
-        // The meter re-enters here ten times a second with a fresh level and
-        // elapsed time. `ObservableObject` publishes per object, and `AppRuntime`
-        // forwards this one's `objectWillChange` to every view holding it, so a
-        // tick that changes only the pill's numbers re-lays out the menu bar and
-        // every open window — about 42% of a core on an M4 through a dictation,
-        // against 2% for the capture itself.
-        //
-        // So this property's level and elapsed time are stale for the length of a
-        // recording, and the pill draws them from its own model instead. Anything
-        // needing either live takes it as a parameter — do not read them here.
+        // Measured: skipping meter-only writes avoids ~42% core SwiftUI re-layout on M4 (vs. 2% capture).
+        // `phase`'s level/elapsed stay stale while recording; observers must read the pill model instead.
         if !Self.differsOnlyByMeter(phase, self.phase) { self.phase = phase }
-        // Before the phase, so the credits pill has its reset date by the time it
-        // draws rather than a frame later.
+        // Set before `pill.update` so the credits pill has its reset date on the first frame.
         if case .credentialsUnusable(.creditsExhausted) = phase {
             pill.model.creditsResetAt = creditsResetAt
         }
-        // A limit stop belongs to the ending it produced and to nothing after,
-        // so the first phase past transcription takes it.
         var limit: TimeInterval?
         switch phase {
         case .idle, .recording, .transcribing: break

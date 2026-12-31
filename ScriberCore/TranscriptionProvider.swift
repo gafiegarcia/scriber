@@ -1,7 +1,5 @@
 import Foundation
 
-/// The service a recording is sent to. Each holds its own key, and the user picks
-/// which one dictation uses.
 public enum TranscriptionProvider: String, Codable, CaseIterable, Hashable, Sendable, Identifiable {
     case elevenLabs
     case groq
@@ -15,15 +13,12 @@ public enum TranscriptionProvider: String, Codable, CaseIterable, Hashable, Send
         }
     }
 
-    /// The models this provider offers Scriber, the recommended one first.
     public var models: [TranscriptionModel] {
         TranscriptionModel.allCases.filter { $0.provider == self }
     }
 
     public var recommendedModel: TranscriptionModel { models[0] }
 
-    /// What the provider is, set beside it wherever the user chooses between
-    /// them — setup and Settings — so the two cannot describe it differently.
     public var summary: String {
         switch self {
         case .elevenLabs:
@@ -33,20 +28,14 @@ public enum TranscriptionProvider: String, Codable, CaseIterable, Hashable, Send
         }
     }
 
-    /// Whether the provider has an equivalent of ElevenLabs' `no_verbatim`.
     public var removesFillerWords: Bool { self == .elevenLabs }
 
-    /// Whether the provider takes the user's keyterms.
-    // Do not: send keyterms to Groq as Whisper's `prompt`. The prompt is read as
-    // the text spoken just before the recording, so it carries its style along
-    // with its spellings: a bare list once stripped a whole dictation of its
-    // capitals and punctuation. Whisper on Groq has no keyterm mechanism.
+    // Do not pass keyterms via Groq's Whisper `prompt`: Whisper treats it as
+    // prior speech and copies its style (a bare list stripped caps/punctuation).
     public var acceptsKeyterms: Bool { self == .elevenLabs }
 
-    /// Whether the provider reports an account balance Scriber can read.
     public var reportsCredits: Bool { self == .elevenLabs }
 
-    /// Where the user creates a key.
     public var keyCreationURL: URL {
         switch self {
         case .elevenLabs: URL(string: "https://elevenlabs.io/app/developers/api-keys")!
@@ -61,14 +50,10 @@ public enum TranscriptionProvider: String, Codable, CaseIterable, Hashable, Send
         }
     }
 
-    /// One sentence true of both, said once beside the choice rather than in
-    /// either description.
     public static let languageCoverage =
         "Both understand 90+ languages, including Indonesian, where many on-device models, such as Parakeet, cover English or a few dozen."
 }
 
-/// A model a provider offers. The raw value is the identifier the provider's API
-/// takes.
 public enum TranscriptionModel: String, Codable, CaseIterable, Hashable, Sendable, Identifiable {
     case scribeV3 = "scribe_v3"
     case whisperLargeV3 = "whisper-large-v3"
@@ -91,8 +76,6 @@ public enum TranscriptionModel: String, Codable, CaseIterable, Hashable, Sendabl
         }
     }
 
-    /// Prices are Groq's, from its speech-to-text documentation; the free plan
-    /// gives both models the same limits, so speed is the only difference there.
     public var summary: String {
         switch self {
         case .scribeV3:

@@ -5,15 +5,9 @@ import os
 import ScriberCore
 #endif
 
-/// Raises every pill Scriber can show, one after another, and logs whether its
-/// content fits the glass it was given. `./scripts/smoke.sh` launches it with
-/// `--ui-testing-pill-fit` and fails on any `pill fit` line reading `overflows`.
-///
-/// Each sample is the widest content its phase realistically carries, except
-/// where the text is not Scriber's: `.transcriptionFailed` shows whatever the
-/// failed request said, and `PRODUCT_SPEC.md` lets that truncate, so it is
-/// sampled with the shortest message it takes. A caption that cannot fit even
-/// that fails; a long one is expected to be cut off.
+/// Audits every pill phase for `--ui-testing-pill-fit`; `scripts/smoke.sh` fails on any `overflows` line.
+/// Samples use the widest realistic content except `.transcriptionFailed`, which uses a short message
+/// because `PRODUCT_SPEC.md` permits long provider errors to truncate.
 @MainActor
 enum PillFitAudit {
     private static let log = Logger(subsystem: "com.gafiegarcia.scriber", category: "dictation")
@@ -38,9 +32,7 @@ enum PillFitAudit {
         log.notice("pill fit \(fit.overflows ? "overflows" : "fits", privacy: .public) phase=\(phase.logLabel, privacy: .public) limit=\(limit ?? "none", privacy: .public) glass=\(Int(fit.glass.width), privacy: .public)x\(Int(fit.glass.height), privacy: .public) content=\(fit.content.width, format: .fixed(precision: 1), privacy: .public)x\(fit.content.height, format: .fixed(precision: 1), privacy: .public) sample=\(String(describing: phase), privacy: .public)")
     }
 
-    /// Every ending a dictation stopped by the recording limit can reach, drawn
-    /// as `PillModel.limitStop` draws it. The names are what
-    /// `--ui-testing-limit-pill` takes to raise one for inspection.
+    /// Names are also accepted by `--ui-testing-limit-pill` for manual inspection.
     static let limitSamples: [(name: String, phase: AppPhase)] = [
         ("copied", .dictationCopied(
             text: String(repeating: "A transcript long enough to reach the four-line cap. ", count: 8),
@@ -54,12 +46,9 @@ enum PillFitAudit {
         ("no-sound", .noAudioSignal),
     ]
 
-    /// The last time the recording pill counts up to before it counts down.
     private static let countUpEnd = RecordingLimit.maximumDuration - RecordingLimit.countdownDuration
 
-    /// Every phase that raises a pill. A phase added to `AppPhase` stops
-    /// `requireSample(for:)` compiling until it is placed there, which is the
-    /// reminder to add it here as well.
+    /// Every phase that raises a pill; keep in sync with `requireSample(for:)`.
     static let samples: [AppPhase] = [
         .recording(mode: .locked, elapsed: countUpEnd, untilLimit: RecordingLimit.countdownDuration, level: 0.5),
         .recording(mode: .held, elapsed: countUpEnd, untilLimit: RecordingLimit.countdownDuration, level: 0.5),
@@ -104,8 +93,7 @@ enum PillFitAudit {
         .update(.ready(version: "10.10.10")),
     ]
 
-    /// Names every `AppPhase` so that a new one fails to compile here. `.idle`
-    /// is the one without a sample, because `update` raises no pill for it.
+    // Exhaustive switch forces new AppPhase cases to be added to samples (.idle raises no pill).
     private static func requireSample(for phase: AppPhase) {
         switch phase {
         case .idle, .recording, .transcribing, .canceledTranscript, .noInternetConnection, .inputDisconnected,

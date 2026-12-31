@@ -2,27 +2,12 @@
 import Foundation
 import SwiftData
 
-/// Around 1,900 synthetic Dictation records for `--ui-testing-seed-history-large`.
-///
-/// For measuring history-list scrolling, which needs far more than the 23 rows
-/// `UITestingHistoryFixture` curates for interface checks. No existing check uses
-/// it — `AUTOMATED_CHECKS.md`'s "22 dictations" assertion belongs to the other
-/// fixture and must keep passing unchanged.
-///
-/// These records carry no retained audio: `pendingAudioRelativePath` stays nil, so
-/// `AppCoordinator.delete` skips file removal and cannot reach one of the user's real
-/// recordings. Every record here also succeeded, which is what keeps
-/// `discardExpiredDictations` off them — records reach back 45 days, and a failed
-/// or canceled one that far back is exactly what that sweep deletes.
+/// Scroll-perf fixture for `--ui-testing-seed-history-large` (1,918 records across 45 days; heaviest day 290).
+/// Leaves `pendingAudioRelativePath` nil (real `PendingAudio` is not isolated) and marks every record
+/// `.succeeded` so `discardExpiredDictations` skips rows older than 30 days.
 @MainActor
 enum UITestingLargeHistoryFixture {
-    /// Shaped from the real store on 2026-09-04: 1,923 records over 45 days, with
-    /// one day holding 290 of them.
-    ///
-    /// Keep the heavy day. Grouping walks the records in order and a single day is
-    /// one unbroken run, so the longest day is what the grouping pass and the
-    /// section's own layout are worst at — an evenly spread fixture never tests
-    /// either.
+    // Keep the heavy day: longest contiguous run stresses grouping and section layout.
     private static let dayCount = 45
     private static let heaviestDayRecords = 290
     private static let ordinaryDayRecords = 37
@@ -64,11 +49,7 @@ enum UITestingLargeHistoryFixture {
         )
     }
 
-    /// Row heights have to vary the way real ones do, or a list measured against
-    /// this fixture answers an easier question than the real history asks. The
-    /// mix follows the real store's length distribution for dictations over ten
-    /// seconds: about a quarter one line, a third two, and the rest three or
-    /// four, with a few long enough to be truncated.
+    // Varied lengths mirror real dictation distribution (~1/4 one line, 1/3 two, rest longer).
     private static func text(index: Int) -> String {
         let sentence = "Synthetic scroll-performance entry number \(index), long enough to occupy "
             + "a line or two the way a real dictation would. "
@@ -80,8 +61,7 @@ enum UITestingLargeHistoryFixture {
         }
     }
 
-    /// Deterministic and namespaced away from `UITestingHistoryFixture`'s ids,
-    /// which use the `D1C7A7E0` prefix.
+    // Namespaced away from UITestingHistoryFixture's D1C7A7E0 prefix.
     private nonisolated static func id(_ index: Int) -> UUID {
         UUID(uuidString: String(format: "5CA1AB1E-0000-4000-8000-%012X", index))!
     }

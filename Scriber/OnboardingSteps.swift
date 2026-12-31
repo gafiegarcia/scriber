@@ -3,52 +3,27 @@ import SwiftUI
 
 // MARK: - Shared page chrome
 
-/// The shape every setup step takes: a title, a sentence, and the controls that
-/// step owns — ranged left in a column that is centered in the page.
-///
-/// Keep the text ranged left: a centered sentence that wraps leaves a ragged last
-/// line, fixable only by rewording each string until it happens to fit, which
-/// holds for one window and one font. Centering the column is what keeps a short
-/// step out of the top corner of a half-empty page.
 struct OnboardingPage<Content: View>: View {
     let title: String
     let subtitle: LocalizedStringKey?
-    /// A second sentence, set as its own line rather than left to wrap. Used
-    /// where the two halves are alternatives and reading them as one paragraph
-    /// is what makes them hard to tell apart.
     var subtitleDetail: LocalizedStringKey? = nil
     @ViewBuilder let content: Content
 
     var body: some View {
-        // The page fills the height it is given, measured rather than computed
-        // from the window's. `.hiddenTitleBar` lets content draw under the title
-        // bar but still lays out inside it, so a height derived from the window
-        // overstated the viewport by that inset and every step scrolled by it.
-        // Measuring is also what keeps this right once the window can be resized.
+        // Platform: measure viewport height instead of using windowHeight; `.hiddenTitleBar`
+        // shrinks the layout area by the title bar inset and would cause spurious scrolling.
         GeometryReader { viewport in
             ScrollView {
-                // Title, sentence and controls travel as one block, centered in
-                // the page. Pinning the title holds it still between steps but
-                // strands every short step's content against the bottom of a
-                // half-empty page. Only the column is centered; its contents stay
-                // ranged left.
                 VStack(alignment: .leading, spacing: 22) {
                     VStack(alignment: .leading, spacing: 12) {
                         Text(title)
                             .font(.title.bold())
-                            // Announced as a heading rather than as another line
-                            // of text, so VoiceOver can move between steps by
-                            // heading instead of reading each page from the top.
                             .accessibilityAddTraits(.isHeader)
                         if let subtitle { prose(subtitle) }
                         if let subtitleDetail { prose(subtitleDetail) }
                     }
                     content
                 }
-                // Set here rather than on each block of prose. It descends to
-                // every `Text` below, so a step cannot forget it — which is how
-                // the numbered lists ended up tighter than the sentence above
-                // them while both claimed the same design.
                 .lineSpacing(OnboardingType.lineSpacing)
                 .frame(width: OnboardingLayout.contentWidth, alignment: .leading)
                 .padding(.horizontal, OnboardingLayout.pageMargin)
@@ -68,22 +43,13 @@ struct OnboardingPage<Content: View>: View {
     }
 }
 
-/// One ladder for the whole flow, a step above what Settings uses, because setup
-/// is read once and often on a display the reader is not sitting close to. Three
-/// sizes and two colors: primary for anything acted on, secondary for support.
 enum OnboardingType {
-    /// The step's own sentence, under the title.
     static let subtitle = Font.title3
-    /// Instructions and labels the reader acts on.
     static let body = Font.body
-    /// Supporting notes beside or below what they describe.
     static let caption = Font.callout
-    /// Every size here is set tighter than it reads well at by default.
     static let lineSpacing: CGFloat = 3
 }
 
-/// A numbered instruction. One recipe, so the two places that walk a reader
-/// through ElevenLabs' own interface cannot number their steps differently.
 struct OnboardingNumberedStep: View {
     let number: Int
     let text: LocalizedStringKey
@@ -106,7 +72,6 @@ struct OnboardingNumberedStep: View {
     }
 }
 
-/// The plate a step's controls sit on. One recipe, so no step invents its own.
 struct OnboardingCard<Content: View>: View {
     @ViewBuilder let content: Content
 
@@ -161,10 +126,6 @@ struct WelcomeStep: View {
 
 // MARK: - 2 · Provider and key
 
-/// The service and its key, as one decision: which provider turns recordings
-/// into text is only settled once that provider has accepted a key. Choosing a
-/// card selects the provider dictation uses, so the key typed below is always
-/// for the provider that will be used.
 struct APIKeyStep: View {
     @EnvironmentObject private var runtime: AppRuntime
     @Binding var apiKey: String
@@ -190,17 +151,11 @@ struct APIKeyStep: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                // Above the card rather than inside it. These are the things to
-                // go and do before the field below can be filled in, and reading
-                // them off the same plate the field sits on made them look like
-                // part of it.
                 VStack(alignment: .leading, spacing: 10) {
                     switch provider {
                     case .elevenLabs:
                         OnboardingNumberedStep(1, "[Create a free ElevenLabs account](https://elevenlabs.io/app/sign-up) if you do not have one.")
-                        // ElevenLabs' own labels, capitalized as their dashboard
-                        // capitalizes them, so the words on this step are the words
-                        // to look for on the page it sends people to.
+                        // Bold labels match ElevenLabs' dashboard capitalization verbatim.
                         OnboardingNumberedStep(2, "[Create an API key](https://elevenlabs.io/app/developers/api-keys). If you turn **Restrict Key** on (recommended), enable **Speech to Text** under Endpoints, and **User** under Administration if you want Scriber to show your remaining credits.")
                     case .groq:
                         OnboardingNumberedStep(1, "[Create a free Groq account](https://console.groq.com) if you do not have one.")
@@ -214,9 +169,7 @@ struct APIKeyStep: View {
                             SecureField(
                                 "",
                                 text: $apiKey,
-                                // Styled rather than passed as a plain string: the
-                                // default placeholder sits at nearly label weight,
-                                // which reads as a value already entered.
+                                // Dimmer than default prompt so it does not look pre-filled.
                                 prompt: Text("Paste your key").foregroundStyle(.tertiary)
                             )
                             .textFieldStyle(.roundedBorder)
@@ -224,23 +177,16 @@ struct APIKeyStep: View {
                             .onSubmit(submit)
                             .accessibilityLabel("\(provider.displayName) API key")
                             .accessibilityIdentifier("onboarding-api-key-field")
-                            // Trailing, where every other primary action in
-                            // setup is, rather than under the field on the left.
                             Button(action: submit) {
                                 HStack(spacing: 6) {
-                                    // Beside the title, not instead of it: a
-                                    // button that renames itself mid-check
-                                    // resizes, and the field beside it takes
-                                    // the change.
+                                    // Keep the label fixed so the field does not resize mid-check.
                                     if isChecking { ActivitySpinner() }
                                     Text("Save API Key")
                                 }
                             }
                             .disabled(!canSubmit)
                         }
-                        // Given its row up front. Letting it appear on the
-                        // first save would move the card, and the page centered
-                        // under the title moves with it.
+                        // Reserve the status row so feedback appearing does not shift the page.
                         status.frame(minHeight: 15, alignment: .leading)
                     }
                 }
@@ -250,10 +196,7 @@ struct APIKeyStep: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        // Every arrival, forward or back, rather than once when setup opens.
-        // Nothing tells Scriber that the key was deleted from the Keychain or
-        // revoked on the provider's side, so the badge is only as true as its
-        // last look — and this step is where it is claimed.
+        // Re-check on every arrival: Keychain deletions and revocations push no notification.
         .onAppear { runtime.coordinator.validateStoredAPIKey() }
     }
 
@@ -266,8 +209,6 @@ struct APIKeyStep: View {
         }
     }
 
-    /// What was typed was meant for the provider that was chosen when it was
-    /// typed, so a switch clears it along with what became of the last save.
     private func choose(_ choice: TranscriptionProvider) {
         guard choice != provider, !isChecking else { return }
         apiKey = ""
@@ -328,9 +269,6 @@ struct APIKeyStep: View {
     }
 }
 
-/// One provider offered for choosing: its name, what it is, and whether it is
-/// the one chosen. A whole card is the button, so the description is part of
-/// what is pressed rather than small print beside a control.
 private struct ProviderChoiceCard: View {
     @EnvironmentObject private var runtime: AppRuntime
     let provider: TranscriptionProvider
@@ -383,23 +321,13 @@ private struct ProviderChoiceCard: View {
 
 // MARK: - 3 · Data use
 
-/// Everything Scriber has to say about ElevenLabs' training default, in one
-/// place. Setup shows it as a step; Settings opens it in a window of its own,
-/// for anyone who set Scriber up before that step existed or pressed past it.
-///
-/// One view rather than two that look alike. The wording is the whole point of
-/// this screen, and two copies of it would drift the first time either is
-/// edited, with nothing failing to compile to say so.
+/// Shared by the onboarding step and Settings' standalone Data Use window.
 struct DataUseGuidance: View {
     static let title = "Your voice, not their training data"
     static let subtitle: LocalizedStringKey = "Every ElevenLabs workspace has **Improve the models for everyone** switched on by default, which lets your recordings train their models."
-    /// Shared with Settings' Providers tab, which offers the same policy as a
-    /// button. One address, so the two cannot come to point at different pages.
     static let privacyPolicyURL = URL(string: "https://elevenlabs.io/privacy-policy")!
 
     @Binding var showsGuide: Bool
-    /// Setup's copy is reached from its own step, so it needs no name; the
-    /// window's is reached from Settings and shares a screen with other help.
     var guideIdentifier: String
 
     var body: some View {
@@ -431,14 +359,7 @@ struct DataUseGuidance: View {
     }
 }
 
-/// What Groq does with a recording, and the switch that stops even that.
-///
-/// Every claim here is Groq's own: its Services Agreement says it may not train
-/// on inputs or outputs, and its Your Data page says it keeps nothing by
-/// default, may log a request for up to 30 days only to troubleshoot errors or
-/// investigate suspected abuse, and lets any customer turn on Zero Data
-/// Retention under Data Controls. Recheck them against those pages before
-/// changing any of it.
+/// Claims mirror Groq's Services Agreement and Your Data docs; recheck both before editing copy.
 struct GroqDataUse: View {
     static let title = "Tell Groq to forget everything"
     static let subtitle: LocalizedStringKey = "Groq never trains on your recordings, and by default keeps none. It may still keep one for up to 30 days to troubleshoot an error or investigate suspected abuse."
@@ -472,10 +393,6 @@ struct GroqDataUse: View {
     }
 }
 
-/// The data-use advice for the provider chosen on the step before. Each
-/// provider's default is the opposite way round — ElevenLabs trains unless told
-/// not to, Groq never trains — so each needs its own page rather than one
-/// sentence that fits neither.
 struct DataUseStep: View {
     @EnvironmentObject private var runtime: AppRuntime
     @Binding var showsGuide: Bool
@@ -494,10 +411,6 @@ struct DataUseStep: View {
     }
 }
 
-/// The same guidance as setup's step, in a window Settings can open. Setup's
-/// container is a step in a flow with a gate in front of it; this one is a page
-/// with a way out. Both sit on `OnboardingPage`, so they cannot drift apart in
-/// margins, column width, or type.
 struct DataUseWindowView: View {
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var showsGuide = false
@@ -526,8 +439,6 @@ struct DataUseWindowView: View {
             maxHeight: .infinity
         )
         .background(Color(nsColor: .windowBackgroundColor))
-        // What the panel's height is capped against. Watched rather than read
-        // once, because this window's height is draggable.
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { guideHostHeight = $0 }
         .sheet(isPresented: $showsGuide) {
             DataUseGuideSheet(hostHeight: guideHostHeight) { showsGuide = false }
@@ -535,34 +446,12 @@ struct DataUseWindowView: View {
     }
 }
 
-/// **The one hand-built control in Scriber.** Its two bars reimplement what a
-/// window toolbar does for nothing: appear only while content passes under them.
-/// A sheet has no toolbar to ask for that, and the alternative is a third window
-/// carrying a real one. If this ever needs more than it has — a second image, a
-/// title that changes — make it a window and delete `ScrollEdges` and `surface`;
-/// do not grow the hand-built version. Everything it approximates, AppKit does
-/// better, and it stays only because the thing it lives in cannot have the real
-/// one.
-///
-/// The route through ElevenLabs' own interface, as a sheet rather than a
-/// hand-drawn scrim: a sheet already dims what is behind it, keeps its buttons
-/// in normal control colors against the window rather than against a dark
-/// wash, answers Escape, and cannot cover the footer it is presented from.
-///
-/// The steps are numbered to match the marks drawn on the screenshot, so the
-/// dashboard is a lead-in line rather than a step of its own — a reader looking
-/// between the two must not find text step 2 against a picture marked 1.
+/// Sheets lack window toolbars, so `ScrollEdges` mimics scroll-edge glass; convert to a window if
+/// this grows beyond one image. Step numbers match the marks on `.elevenLabsDataUseMenu`.
 struct DataUseGuideSheet: View {
-    /// The content height of the window presenting this, watched by the host so
-    /// it follows a drag. See `maximumScrollHeight`.
     let hostHeight: CGFloat
     let dismiss: () -> Void
 
-    /// Which edges currently have content passing under them. Settings' toolbar
-    /// shows its surface only while something is beneath it, and a bar that is
-    /// always drawn reads as a panel bolted on rather than as the content's own
-    /// edge — which is also what left a permanent wash on the screenshot at the
-    /// end of the scroll, where there is nothing left to pass under anything.
     private struct ScrollEdges: Equatable {
         var underTop = false
         var underBottom = false
@@ -570,20 +459,11 @@ struct DataUseGuideSheet: View {
 
     @State private var edges = ScrollEdges()
 
-    /// The two glass strips. Content is inset by these so the first line and the
-    /// last can each be scrolled clear of the bar they pass under, rather than
-    /// coming to rest half-covered by it.
     private static let headerBarHeight: CGFloat = 40
     private static let footerBarHeight: CGFloat = 48
-    /// Added to the header bar's height, so the first line clears the glass by
-    /// enough to read as having room rather than as having just escaped. The
-    /// footer takes no equivalent: its inset is the bar's height exactly.
     private static let barClearance: CGFloat = 22
 
-    /// The screenshot is 862×1120 pixels. Both dimensions of its frame are stated
-    /// because `.frame(maxHeight:)` alone leaves the frame as wide as the column,
-    /// and the rounded border then draws around the empty space beside the
-    /// picture rather than clipping the picture's own corners.
+    /// Both axes are pinned to `.elevenLabsDataUseMenu`'s 862×1120 ratio so the border hugs the image.
     private static let menuImageHeight: CGFloat = 420
     private static let menuImageWidth: CGFloat = (menuImageHeight * 862 / 1120).rounded()
 
@@ -597,9 +477,6 @@ struct DataUseGuideSheet: View {
                     OnboardingNumberedStep(1, "Click your profile icon, top right.")
                     OnboardingNumberedStep(2, "Hover over **Terms and privacy**.")
                     OnboardingNumberedStep(3, "Click **Data use**.")
-                    // The switch is only half of it. The modal keeps its own
-                    // confirm button, so someone who flips it and closes the
-                    // window has changed nothing.
                     OnboardingNumberedStep(4, "Switch **Improve the models for everyone** off, then click **Update your choice**.")
                 }
                 Image(.elevenLabsDataUseMenu)
@@ -612,22 +489,12 @@ struct DataUseGuideSheet: View {
                             .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
                     }
                     .accessibilityLabel("The ElevenLabs profile menu. One, the profile button at the top right. Two, Terms and privacy near the bottom of the menu. Three, Data use in the submenu that opens beside it.")
-                    // Centered against the column while the prose stays ranged
-                    // left. Safe to place the picture with a frame now that it
-                    // carries its own size: this is where it sits, not how big
-                    // it is.
                     .frame(maxWidth: .infinity)
             }
             .lineSpacing(OnboardingType.lineSpacing)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 20)
             .padding(.top, Self.headerBarHeight + Self.barClearance)
-            // The footer bar's own height, and stated as that rather than as a
-            // number beside it. The bars are overlays and take no layout space,
-            // so this is not a gap between the picture and the footer — it is the
-            // gap between the picture and the sheet's bottom edge, left on screen
-            // once the scroll ends and the glass goes. Matching the bar means the
-            // picture comes to rest exactly where the glass was.
             .padding(.bottom, Self.footerBarHeight)
         }
         .scrollBounceBehavior(.basedOnSize)
@@ -640,9 +507,7 @@ struct DataUseGuideSheet: View {
         } action: { _, updated in
             withAnimation(.easeInOut(duration: 0.15)) { edges = updated }
         }
-        // The scroll view takes the sheet's whole width rather than sitting
-        // inside its padding, so the scroll indicator rides the sheet's own edge
-        // instead of floating in from it. The inset moved to the content above.
+        // Sized outside content padding so the scroll indicator hugs the sheet edge.
         .frame(width: 520)
         .frame(maxHeight: maximumScrollHeight)
         .overlay(alignment: .top) { headerBar }
@@ -668,23 +533,15 @@ struct DataUseGuideSheet: View {
         .background { surface(visible: edges.underBottom) }
     }
 
-    /// The glass itself, faded rather than switched, so a bar arriving as the
-    /// content reaches it does not blink into place.
     private func surface(visible: Bool) -> some View {
         Color.clear
             .glassEffect(.regular, in: .rect)
             .opacity(visible ? 1 : 0)
     }
 
-    /// Left of the host window above and below the panel, so it still reads as a
-    /// sheet on something rather than as the whole window.
     private static let hostClearance: CGFloat = 40
 
-    /// The panel has to fit the window it is presented from, and that window can
-    /// be dragged down to `OnboardingLayout.minimumWindowHeight`. Measured from
-    /// the host rather than from the screen: the screen's height says nothing
-    /// about how short the window under the panel currently is, and a panel
-    /// taller than its host is exactly what the shortest window produces.
+    /// Capped against the draggable host window (not the screen) so the sheet never exceeds it.
     private var maximumScrollHeight: CGFloat {
         max(220, min(520, hostHeight - Self.hostClearance))
     }
@@ -692,10 +549,6 @@ struct DataUseGuideSheet: View {
 
 // MARK: - 4 · Permissions
 
-/// Both grants on one step. They were separate while each needed a page of its
-/// own to explain itself; the microphone's test is what makes this one tall, and
-/// Accessibility beside it costs a row. Asking for two related things once beats
-/// two pages that each look like the same page.
 struct PermissionsStep: View {
     @EnvironmentObject private var runtime: AppRuntime
     @Binding var signalObserved: Bool
@@ -743,16 +596,8 @@ struct PermissionsStep: View {
                 }
             }
         }
-        // The coordinator decides this from the samples themselves and flips it
-        // once, so the step never watches a value that changes ten times a second.
-        //
-        // Do not: let this latch while the input volume is zero. A system alert
-        // sound through the built-in speaker wakes the audio unit, macOS stops
-        // applying the zero volume for as long as it stays awake, and the
-        // microphone hears the beep — which passed this test, showed "Scriber can
-        // hear you" and enabled Continue for someone who had not spoken. The
-        // coordinator holds the meter shut at zero, so no sample arrives to latch
-        // it; this guard is the second lock on the same door.
+        // Platform: macOS bypasses zero input volume while a system alert wakes the audio unit;
+        // guard here too so a speaker beep cannot latch `signalObserved`.
         .onChange(of: runtime.coordinator.microphoneSignalDetected) { _, detected in
             if detected, !zeroInputVolume { signalObserved = true }
         }
@@ -777,10 +622,7 @@ struct PermissionsStep: View {
                     presentation: .onboarding
                 )
                 .accessibilityIdentifier("onboarding-level-meter")
-                // Do not: show this at a zero volume. "Speak to test your
-                // microphone" is advice that cannot work there, and the help block
-                // below already names the problem — both at once reads as two
-                // faults.
+                // Hidden at zero volume because `help` below already explains the issue.
                 if runtime.coordinator.inputVolumeReading != .zero {
                     Label(
                         signalObserved ? "Scriber can hear you" : "Speak to test your microphone",
@@ -791,9 +633,7 @@ struct PermissionsStep: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            // Orange, as the Sound tab draws this same error: an input Scriber
-            // cannot open is a condition to act on rather than a failure, and the
-            // two places were disagreeing about which it was.
+            // Matches Sound tab styling (actionable condition, not fatal error).
             if let microphoneTestError = runtime.coordinator.microphoneTestError {
                 Label(microphoneTestError, systemImage: "exclamationmark.triangle.fill")
                     .font(OnboardingType.caption)
@@ -804,15 +644,9 @@ struct PermissionsStep: View {
         }
     }
 
-    /// Present from the first second rather than appearing after a wait. Someone
-    /// with no working input knows immediately, and nothing Scriber can read
-    /// tells the two apart: a virtual device is listed exactly like a real one.
-    /// Anyone whose microphone works speaks, sees green, and never reads this.
+    /// Shown immediately: macOS does not distinguish virtual/silent inputs from working ones.
     private var help: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // Do not: word this as a question about hearing. On a dictation step
-            // it reads as asking about the speakers, and it is shown to everyone,
-            // including people with nothing wrong. Name what is on screen.
             Text(zeroInputVolume ? InputVolumeCopy.zeroTitle : "Bar staying flat?")
                 .font(OnboardingType.body.weight(.medium))
                 .foregroundStyle(zeroInputVolume ? Color.orange : Color.primary)
@@ -842,11 +676,7 @@ struct ShortcutStep: View {
             title: "Your keyboard shortcut",
             subtitle: "Pick the key you will press to dictate, then press it once so Scriber knows it can see it."
         ) {
-            // The choice is shown rather than hidden behind a disclosure. It was
-            // folded away to save height the step no longer needs, and it cost
-            // twice for that: opening it resized the step, and the people who
-            // most need it are the ones on a keyboard with no `fn`, who have no
-            // reason to expect a second control exists.
+            // Kept visible (not a disclosure) for keyboards without `fn` and to avoid resizing.
             OnboardingCard {
                 VStack(alignment: .leading, spacing: 14) {
                     ShortcutKeyCapTester(
@@ -879,18 +709,12 @@ struct TryItStep: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        // The two ways to use the shortcut are taught here rather than on the
-        // step that chose it: this is the first moment either one can be tried,
-        // and a rule read one step before it can be used is a rule read twice.
         OnboardingPage(
             title: "Try it!",
             subtitle: "**Tap it** to start dictating hands-free, and tap it again when you are done.",
             subtitleDetail: "**Or hold it**, talk, and let go to finish."
         ) {
-            // A field with a real prompt rather than a `TextEditor` under a label
-            // positioned to look like one, which can only be aligned by matching an
-            // inset the text view never publishes. `reservesSpace` keeps the box the
-            // same height empty or full, so nothing moves as the transcript lands.
+            // `TextField` gives a native prompt (`TextEditor` has an unpublished inset); `reservesSpace` prevents resizing.
             TextField(
                 "",
                 text: $text,
@@ -907,9 +731,6 @@ struct TryItStep: View {
             .background(Color(nsColor: .textBackgroundColor), in: shape)
             .overlay { shape.strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1) }
 
-            // Taught here rather than on the step that chose the shortcut, for
-            // the same reason the two ways of pressing it are: this is the first
-            // moment it can be tried.
             Text("Changed your mind? Press **Escape** to cancel at any point while you are talking or while Scriber is transcribing. Canceled dictations wait for you in your history, so nothing is lost.")
                 .font(OnboardingType.caption)
                 .lineSpacing(OnboardingType.lineSpacing)
@@ -928,11 +749,6 @@ struct TryItStep: View {
 
 // MARK: - 7 · Done
 
-/// Also where the two standing preferences are offered. Muting had a step of
-/// its own while it sat before Try it; moved behind it, a whole page for one
-/// switch is a page asking someone who has just watched their words land to
-/// stop and read again. Both settings belong to how Scriber behaves from here
-/// on, which is what this step is about.
 struct DoneStep: View {
     @EnvironmentObject private var runtime: AppRuntime
     @Binding var launchAtLogin: Bool
@@ -969,8 +785,6 @@ struct DoneStep: View {
                             .font(OnboardingType.caption)
                             .foregroundStyle(.red)
                             .fixedSize(horizontal: false, vertical: true)
-                        // Naming the list is not enough on its own: it is several
-                        // panes deep, and the refusal is only actionable there.
                         Button("Open Login Items…") { runtime.coordinator.openLoginItemsSettings() }
                     }
                     .accessibilityIdentifier("onboarding-launch-at-login-advice")

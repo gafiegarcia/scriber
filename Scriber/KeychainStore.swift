@@ -15,14 +15,11 @@ enum KeychainError: LocalizedError {
     }
 }
 
-/// One provider's key, in an item of its own.
 struct KeychainStore: Sendable {
     static let account = "default"
     private let store: VerifiedCredentialStore<KeychainStorageBackend>
 
-    /// Legacy: ElevenLabs' item keeps the service name it had while it was the
-    /// only provider, so every install's stored key is still found. Renaming it
-    /// would cost a migration and buy nothing anyone sees.
+    /// Legacy: keep ElevenLabs' unprefixed service name so existing Keychain items remain readable.
     static func service(for provider: TranscriptionProvider) -> String {
         switch provider {
         case .elevenLabs: "com.gafiegarcia.scriber.elevenlabs-api-key"
@@ -42,11 +39,7 @@ struct KeychainStore: Sendable {
         )
     }
 
-    // Security framework calls are synchronous and unbounded: macOS may have to
-    // consult the user before releasing a protected item, and a locally signed
-    // build is re-authorized after every reinstall. Performing them on the main
-    // actor freezes the whole interface, including the dictation pill, so every
-    // access runs off the main actor.
+    // Keychain calls can block on user authorization prompts; keep all access off the main actor.
 
     func readAPIKey() async throws -> String? {
         let store = store

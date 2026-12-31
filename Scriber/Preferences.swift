@@ -7,8 +7,7 @@ import ScriberCore
 @MainActor
 final class Preferences: ObservableObject {
     private enum Keys {
-        /// Legacy: ElevenLabs' credential keeps the unprefixed names it had while
-        /// it was the only provider, so an install's verified key stays verified.
+        /// Legacy: keep unprefixed ElevenLabs keys for existing installs.
         static let apiKeyConfigured = "apiKeyConfigured"
         static let apiKeyValidity = "apiKeyValidity"
         static let groqAPIKeyConfigured = "groqAPIKeyConfigured"
@@ -19,16 +18,12 @@ final class Preferences: ObservableObject {
         static let apiCreditsExhausted = "apiCreditsExhausted"
         static let dictationShortcut = "dictationShortcut"
         static let customShortcut = "customShortcut"
-        /// Read once, to carry an install stored under an older key onto the
-        /// dictation shortcut. Never written.
+        /// Legacy: read-only fallback onto `dictationShortcut`.
         static let legacyHoldShortcut = "holdShortcut"
         static let languageCode = "languageCode"
         static let noVerbatim = "noVerbatim"
         static let keyterms = "keyterms"
-        /// Legacy: the stored name still says "complete" because every install
-        /// already carries it under that key and the flag's meaning did not
-        /// change when the property was renamed — only its honesty did. Renaming
-        /// the key would cost a migration and buy nothing a reader can see.
+        /// Legacy: stored under `"onboardingComplete"` for existing installs.
         static let onboardingDismissed = "onboardingComplete"
         static let onboardingStep = "onboardingStep"
         static let startInBackground = "startInBackground"
@@ -38,12 +33,10 @@ final class Preferences: ObservableObject {
         static let playDictationFeedbackSounds = "playDictationFeedbackSounds"
         static let muteOtherAudioWhileDictating = "muteOtherAudioWhileDictating"
         static let retainedAudioRetention = "retainedAudioRetention"
-        /// The boolean this replaced. Read once, to carry over an answer already
-        /// given; never written again.
+        /// Legacy: read-only migration onto `retainedAudioRetention`.
         static let legacyDeletesExpiredRetainedAudio = "deletesExpiredRetainedAudio"
         static let automaticallyUpdate = "automaticallyUpdate"
-        /// The switch this replaced, which governed checking alone. Read once, to
-        /// carry an answer already given onto `automaticallyUpdate`; never written.
+        /// Legacy: read-only migration onto `automaticallyUpdate`.
         static let legacyAutomaticUpdateChecks = "automaticUpdateChecks"
         static let lastUpdateCheck = "lastUpdateCheck"
         static let stagedUpdate = "stagedUpdate"
@@ -51,7 +44,7 @@ final class Preferences: ObservableObject {
         static let acknowledgedRecentUpdate = "acknowledgedRecentUpdate"
         static let updateRelaunch = "updateRelaunch"
         static let lastLaunchedBuild = "lastLaunchedBuild"
-        /// The offer the GitHub check stored. Removed at launch; never read.
+        /// Legacy: removed at launch (pre-Sparkle updater key); never read.
         static let legacyAvailableUpdate = "availableUpdate"
     }
 
@@ -63,8 +56,6 @@ final class Preferences: ObservableObject {
     @Published var elevenLabsKeyValidity: APIKeyValidity { didSet { defaults.set(elevenLabsKeyValidity.rawValue, forKey: Keys.apiKeyValidity) } }
     @Published var groqKeyConfigured: Bool { didSet { defaults.set(groqKeyConfigured, forKey: Keys.groqAPIKeyConfigured) } }
     @Published var groqKeyValidity: APIKeyValidity { didSet { defaults.set(groqKeyValidity.rawValue, forKey: Keys.groqAPIKeyValidity) } }
-    /// The provider dictation uses. ElevenLabs for an install that predates the
-    /// choice, since that is the only one its key can be for.
     @Published var transcriptionProvider: TranscriptionProvider {
         didSet { defaults.set(transcriptionProvider.rawValue, forKey: Keys.transcriptionProvider) }
     }
@@ -72,34 +63,14 @@ final class Preferences: ObservableObject {
     @Published var subscriptionUsage: ElevenLabsSubscriptionUsage? { didSet { save(subscriptionUsage, key: Keys.subscriptionUsage) } }
     @Published var apiCreditsExhausted: Bool { didSet { defaults.set(apiCreditsExhausted, forKey: Keys.apiCreditsExhausted) } }
     @Published var dictationShortcut: ShortcutChord { didSet { save(dictationShortcut, key: Keys.dictationShortcut) } }
-    /// The last shortcut the user recorded, kept so switching to a preset and
-    /// back does not lose it.
     @Published var customShortcut: ShortcutChord? { didSet { save(customShortcut, key: Keys.customShortcut) } }
     @Published var languageCode: String { didSet { defaults.set(languageCode, forKey: Keys.languageCode) } }
     @Published var noVerbatim: Bool { didSet { defaults.set(noVerbatim, forKey: Keys.noVerbatim) } }
     @Published var keyterms: [String] { didSet { save(keyterms, key: Keys.keyterms) } }
-    /// Whether Scriber may stop presenting setup on its own. **Done** and **Skip
-    /// Setup** both set it and nothing else does, because both mean the same
-    /// thing to the person pressing them; **Redo Setup** is how they ask for it
-    /// back. It says nothing about how much of setup was actually answered —
-    /// a skip sets it having answered none of it.
     @Published var onboardingDismissed: Bool { didSet { defaults.set(onboardingDismissed, forKey: Keys.onboardingDismissed) } }
-    /// How far setup had got, so granting a permission macOS then wants the app
-    /// relaunched for returns to the step that asked rather than to the start.
     @Published var onboardingStep: Int { didSet { defaults.set(onboardingStep, forKey: Keys.onboardingStep) } }
 
-    /// Whether the dictation services — the shortcut tap above all — may run.
-    ///
-    /// Derived rather than stored, so it cannot drift from the two answers it is
-    /// made of. Setup switches services on by *arriving* at its dictation step,
-    /// which is the first step with anything for a dictation to do; walking back
-    /// off that step switches them off again, and a restart returns the step to
-    /// zero and does the same. Nothing else has to remember to.
-    ///
-    /// Do not: fold this back into `onboardingDismissed`. One flag answered both
-    /// questions once, which meant setup had to claim it was finished two steps
-    /// early so the shortcut could be demonstrated — and a quit at that point
-    /// then skipped setup forever.
+    /// Derived separately from `onboardingDismissed` so Try it enables dictation without marking setup finished.
     var servicesEnabled: Bool {
         onboardingDismissed || onboardingStep >= OnboardingStep.tryIt.rawValue
     }
@@ -121,28 +92,19 @@ final class Preferences: ObservableObject {
     @Published var retainedAudioRetention: RetainedAudioRetention {
         didSet { defaults.set(retainedAudioRetention.rawValue, forKey: Keys.retainedAudioRetention) }
     }
-    /// On, an update downloads by itself and installs at the next screen lock or
-    /// quit. Off, Scriber still checks daily and offers what it finds.
     @Published var automaticallyUpdate: Bool {
         didSet { defaults.set(automaticallyUpdate, forKey: Keys.automaticallyUpdate) }
     }
-    /// The last check that got an answer, so an install that has never reached
-    /// the appcast says so rather than claiming to be current.
     @Published var lastUpdateCheck: Date? { didSet { defaults.set(lastUpdateCheck, forKey: Keys.lastUpdateCheck) } }
     @Published var stagedUpdate: StagedUpdate? { didSet { save(stagedUpdate, key: Keys.stagedUpdate) } }
     @Published var recentUpdate: RecentUpdate? { didSet { save(recentUpdate, key: Keys.recentUpdate) } }
-    /// The version whose **Updated to vX** menu row was clicked, which retires it.
     @Published var acknowledgedRecentUpdate: String? {
         didSet { defaults.set(acknowledgedRecentUpdate, forKey: Keys.acknowledgedRecentUpdate) }
     }
-    /// Which windows were open as an update relaunched Scriber, written by the
-    /// version being replaced and read once by the one replacing it.
     var updateRelaunch: UpdateRelaunch? {
         get { Self.storedUpdateRelaunch(in: defaults) }
         set { save(newValue, key: Keys.updateRelaunch) }
     }
-    /// `CFBundleVersion` of the previous launch, which is how a launch knows it
-    /// follows an update.
     var lastLaunchedBuild: String? {
         get { defaults.string(forKey: Keys.lastLaunchedBuild) }
         set { defaults.set(newValue, forKey: Keys.lastLaunchedBuild) }
@@ -169,8 +131,6 @@ final class Preferences: ObservableObject {
             ?? .defaultDictation
         let resolvedDictation = ShortcutPreferences.resolve(dictation: storedDictation)
         dictationShortcut = resolvedDictation
-        // Anything already bound that is not one of the presets was recorded by
-        // hand, whether or not this key existed when it was.
         customShortcut = ShortcutPreferences.resolve(
             custom: Self.decode(ShortcutChord.self, key: Keys.customShortcut, defaults: defaults)
                 ?? (SuggestedShortcuts.offers.contains(resolvedDictation) ? nil : resolvedDictation)
@@ -187,9 +147,7 @@ final class Preferences: ObservableObject {
         playDictationFeedbackSounds = defaults.object(forKey: Keys.playDictationFeedbackSounds) == nil
             ? true
             : defaults.bool(forKey: Keys.playDictationFeedbackSounds)
-        // Off by default, unlike its neighbors above: turning it on is what
-        // makes macOS demand System Audio Recording, and an opt-out default
-        // would spend that prompt during a first dictation.
+        // Off by default so first dictation does not trigger the System Audio Recording prompt.
         muteOtherAudioWhileDictating = defaults.bool(forKey: Keys.muteOtherAudioWhileDictating)
         retainedAudioRetention = defaults.string(forKey: Keys.retainedAudioRetention)
             .flatMap(RetainedAudioRetention.init(rawValue:))
@@ -206,12 +164,8 @@ final class Preferences: ObservableObject {
         stagedUpdate = Self.decode(StagedUpdate.self, key: Keys.stagedUpdate, defaults: defaults)
         recentUpdate = Self.decode(RecentUpdate.self, key: Keys.recentUpdate, defaults: defaults)
         acknowledgedRecentUpdate = defaults.string(forKey: Keys.acknowledgedRecentUpdate)
-        // Legacy: an offer stored by the GitHub check that Sparkle replaced. Only
-        // a build from before Sparkle can still write one, so this goes once
-        // every install has launched a Sparkle build.
         defaults.removeObject(forKey: Keys.legacyAvailableUpdate)
 
-        // Materialize opt-in defaults so upgrades and subsequent launches share one explicit value.
         if defaults.object(forKey: Keys.playDictationFeedbackSounds) == nil {
             defaults.set(true, forKey: Keys.playDictationFeedbackSounds)
         }
@@ -224,9 +178,7 @@ final class Preferences: ObservableObject {
         if defaults.object(forKey: Keys.automaticallyUpdate) == nil {
             defaults.set(automaticallyUpdate, forKey: Keys.automaticallyUpdate)
         }
-        // The chord above was read before `didSet` was live, so it has to be
-        // written back here — otherwise a replaced one is replaced again on every
-        // launch, and one carried over from the old key is carried over forever.
+        // Persist normalized/migrated chord explicitly since `didSet` does not fire during `init`.
         if defaults.object(forKey: Keys.dictationShortcut) == nil || dictationShortcut != storedDictation {
             save(dictationShortcut, key: Keys.dictationShortcut)
         }
@@ -262,13 +214,10 @@ final class Preferences: ObservableObject {
         }
     }
 
-    /// A stored key the provider has accepted — what the **Verified** badge says.
     func keyVerified(_ provider: TranscriptionProvider) -> Bool {
         keyConfigured(provider) && keyValidity(provider) == .valid
     }
 
-    /// The model dictation sends to, which follows the provider. ElevenLabs
-    /// offers Scriber one.
     var transcriptionModel: TranscriptionModel {
         switch transcriptionProvider {
         case .elevenLabs: TranscriptionProvider.elevenLabs.recommendedModel
@@ -276,29 +225,19 @@ final class Preferences: ObservableObject {
         }
     }
 
-    /// Reads a flag that is on until the user turns it off. `bool(forKey:)` alone
-    /// returns false for a key nobody has written, which is the wrong answer for
-    /// these. `AppLaunchConfiguration` reads the same keys straight from
-    /// `UserDefaults` before `Preferences` exists, so the rule lives here rather
-    /// than being spelled out at each site.
+    /// Defaults unset keys to `true`; shared with `AppLaunchConfiguration` before `Preferences` exists.
     static func optInFlag(_ key: String, in defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: key) == nil ? true : defaults.bool(forKey: key)
     }
 
-    /// The staged update as stored, for `AppLaunchConfiguration`, which decides
-    /// how a launch presents itself before `Preferences` exists.
     static func storedStagedUpdate(in defaults: UserDefaults) -> StagedUpdate? {
         decode(StagedUpdate.self, key: Keys.stagedUpdate, defaults: defaults)
     }
 
-    /// The update relaunch record as stored, for the same reader.
     static func storedUpdateRelaunch(in defaults: UserDefaults) -> UpdateRelaunch? {
         decode(UpdateRelaunch.self, key: Keys.updateRelaunch, defaults: defaults)
     }
 
-    /// Takes an optional because several of these are one: `JSONEncoder` refuses
-    /// a top-level `nil`, so encoding it would leave the previous value in
-    /// `UserDefaults` and a cleared preference would come back on relaunch.
     private func save<T: Encodable>(_ value: T?, key: String) {
         guard let value else {
             defaults.removeObject(forKey: key)

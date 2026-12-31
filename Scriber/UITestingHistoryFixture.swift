@@ -2,46 +2,12 @@
 import Foundation
 import SwiftData
 
-/// Deterministic Dictation history for `--ui-testing-seed-history`.
-///
-/// Four invariants, each a way to get this wrong that the call site does not show:
-///
-/// 1. **Audio filenames stay namespaced `ui-testing-fixture-*.m4a`.**
-///    `pendingAudioRelativePath` is a real path, `PendingAudio` is one directory
-///    that `--ui-testing` does **not** isolate, and `AppCoordinator.delete` calls
-///    `AudioRecorder.delete` unconditionally. A name that cannot collide with a
-///    real `<uuid>.m4a` makes that a no-op rather than a deletion in the user's own
-///    directory.
-/// 2. **No entry is older than the 30-day retention period**, or
-///    `discardExpiredDictations` deletes failed and canceled rows out from under
-///    a check in progress. Its `servicesAllowed` gate is belt and braces; do not
-///    depend on it.
-/// 3. **Every field combination is one the app itself can produce.** Success sets
-///    `text` and clears the audio path; failure leaves `text` nil, sets
-///    `errorMessage`, and keeps the path; cancellation is always textless; a
-///    `.copied` delivery arises only from the paste fallback, leaving an
-///    `errorMessage` on an otherwise succeeded record. **No code path produces a
-///    failed or canceled record with text**, which is why copy is always
-///    unavailable on those rows.
-/// 4. **Today's rows use fixed wall-clock times**, so a run before 18:42 shows a
-///    few timestamps in the future. Times computed from `.now` either drift out of
-///    step with the table below or collapse into each other just after midnight,
-///    losing the deterministic sort. Nothing checked here needs a past timestamp.
-///
-/// No idempotence guard: the container is new in every process and `AppRuntime`
-/// builds once, so `seed` runs at most once per launch.
+/// Deterministic history for `--ui-testing-seed-history` (23 records, 22 rendered — entry 06 is in-flight).
+/// Namespaces audio as `ui-testing-fixture-*.m4a` because `PendingAudio` is shared under `--ui-testing`.
+/// Keeps all dates within 30 days, fixed wall times for Today, and valid app-produced field combinations.
 @MainActor
 enum UITestingHistoryFixture {
-    /// 23 records over four day groups, of which **22 render** — entry 06 is
-    /// in-flight and `DictationHistoryView.visibleRecords` must filter it out. If
-    /// the header reads 23 dictations, that filter has regressed.
-    ///
-    /// Authored newest-first, matching the view's reverse sort, so this list reads
-    /// in the same order as the screen.
     private static let entries: [Entry] = [
-        // ── Today ────────────────────────────────────────────────────────────
-        // Long enough to hit the row's 4-line limit: the truncation case, the
-        // drag-to-select target, and the tall row the sticky header scrolls past.
         Entry(
             index: 1, dayOffset: 0, hour: 18, minute: 42, duration: 47.6,
             text: """
@@ -57,23 +23,16 @@ enum UITestingHistoryFixture {
                 """,
             state: .succeeded, delivery: .pasted
         ),
-        // The single-line copy check: presenting the page-level toast must not
-        // change this row's height.
         Entry(
             index: 2, dayOffset: 0, hour: 17, minute: 15, duration: 3.4,
             text: "Remember to charge both camera batteries before the shoot tomorrow.",
             state: .succeeded, delivery: .pasted
         ),
-        // Failed *with* retained audio, so it shows Retry…
         Entry(
             index: 3, dayOffset: 0, hour: 16, minute: 3, duration: 12.8,
             errorMessage: "ElevenLabs is unavailable",
             state: .failed, audioFileName: "ui-testing-fixture-service-unavailable.m4a"
         ),
-        // …and immediately below it, failed *without* audio, so it shows none.
-        // Adjacent on purpose: copy and the overflow must land on the same two x
-        // positions in both rows, which is the whole point of Retry leading, and
-        // that only reads at a glance when the two cases are neighbors.
         Entry(
             index: 4, dayOffset: 0, hour: 15, minute: 58, duration: 8.1,
             errorMessage: "The retained recording is no longer available.",
@@ -84,14 +43,11 @@ enum UITestingHistoryFixture {
             errorMessage: "Canceled before transcription.",
             state: .canceled, audioFileName: "ui-testing-fixture-canceled.m4a"
         ),
-        // Must never appear. Not a placeholder: this is the assertion that an
-        // in-flight dictation stays out of the list until its outcome lands.
+        // Must stay filtered out while transcribing.
         Entry(
             index: 6, dayOffset: 0, hour: 13, minute: 12, duration: 2.2,
             state: .transcribing, audioFileName: "ui-testing-fixture-in-flight.m4a"
         ),
-        // The copied-delivery case, carrying the message the paste fallback
-        // actually leaves behind on a record that transcribed fine.
         Entry(
             index: 7, dayOffset: 0, hour: 11, minute: 7, duration: 6.3,
             text: "Ask Rina whether the seamless white cyc is free on Thursday afternoon.",
@@ -107,7 +63,6 @@ enum UITestingHistoryFixture {
             state: .succeeded, delivery: .pasted
         ),
 
-        // ── Yesterday ────────────────────────────────────────────────────────
         Entry(
             index: 9, dayOffset: 1, hour: 21, minute: 4, duration: 18.7,
             text: """
@@ -122,8 +77,6 @@ enum UITestingHistoryFixture {
             text: "Order more gaffer tape.",
             state: .succeeded, delivery: .pasted
         ),
-        // Em dash, quotes, and a colon, so search and text selection have
-        // something with punctuation in it to work against.
         Entry(
             index: 11, dayOffset: 1, hour: 18, minute: 30, duration: 22.4,
             text: """
@@ -135,15 +88,11 @@ enum UITestingHistoryFixture {
             errorMessage: "No text box was focused to paste into.",
             state: .succeeded, delivery: .copied
         ),
-        // A failed entry in a group that is not the top one, so Retry has to be
-        // checked somewhere the first card is not doing the work.
         Entry(
             index: 12, dayOffset: 1, hour: 16, minute: 52, duration: 31.5,
             errorMessage: "The request timed out.",
             state: .failed, audioFileName: "ui-testing-fixture-timeout.m4a"
         ),
-        // Diacritics and a non-English language code, so search is exercised
-        // against text that is not plain ASCII.
         Entry(
             index: 13, dayOffset: 1, hour: 13, minute: 19, duration: 7.1,
             text: "Necesito revisar la iluminación antes de la próxima sesión.",
@@ -155,7 +104,6 @@ enum UITestingHistoryFixture {
             state: .succeeded, delivery: .pasted
         ),
 
-        // ── Three days ago: the first dated day label ────────────────────────
         Entry(
             index: 15, dayOffset: 3, hour: 20, minute: 11, duration: 16.9,
             text: """
@@ -164,14 +112,11 @@ enum UITestingHistoryFixture {
                 """,
             state: .succeeded, delivery: .pasted
         ),
-        // Canceled *without* audio, so the orange Canceled label is checked in
-        // the state where Retry is absent as well as the state where it is not.
         Entry(
             index: 16, dayOffset: 3, hour: 17, minute: 26, duration: 1.8,
             errorMessage: "The retained recording is no longer available.",
             state: .canceled
         ),
-        // Second tall row, deliberately mid-scroll rather than at a card edge.
         Entry(
             index: 17, dayOffset: 3, hour: 15, minute: 4, duration: 38.2,
             text: """
@@ -196,7 +141,6 @@ enum UITestingHistoryFixture {
             state: .succeeded, delivery: .pasted
         ),
 
-        // ── Six days ago: the second dated day label ─────────────────────────
         Entry(
             index: 20, dayOffset: 6, hour: 22, minute: 40, duration: 11.4,
             text: """
@@ -217,8 +161,6 @@ enum UITestingHistoryFixture {
             errorMessage: "No editable text box was focused.",
             state: .succeeded, delivery: .copied
         ),
-        // Last row of the last card, so the group background's bottom rounded
-        // corners have something short sitting on them.
         Entry(
             index: 23, dayOffset: 6, hour: 8, minute: 5, duration: 2.1,
             text: "Buy oat milk.",
@@ -226,11 +168,7 @@ enum UITestingHistoryFixture {
         )
     ]
 
-    /// Inserts the fixture and saves once.
-    ///
-    /// The explicit save is what makes the rows visible to `@Query`'s *first*
-    /// fetch rather than at whatever later point `mainContext` would autosave, and
-    /// it matches how `AppCoordinator` writes everywhere else.
+    /// Saves explicitly so rows are visible to `@Query`'s first fetch.
     static func seed(into context: ModelContext) {
         let calendar = Calendar.autoupdatingCurrent
         for entry in entries {
@@ -239,7 +177,6 @@ enum UITestingHistoryFixture {
         try? context.save()
     }
 
-    /// One row of the table above.
     private struct Entry {
         let index: Int
         let dayOffset: Int
@@ -299,20 +236,12 @@ enum UITestingHistoryFixture {
         }
     }
 
-    /// Stable identifiers, so a record keeps the same identity across launches and
-    /// a check can name the entry it is about.
-    ///
-    /// Force-unwrapped on purpose: a `?? UUID()` fallback would silently destroy
-    /// the determinism this exists for. The only way to reach nil is to break the
-    /// format string, which should fail loudly on the first seeded launch.
-    /// `nonisolated` because it is pure and `Entry.makeRecord` is not main-actor.
+    // Force-unwrapped so a broken format string fails loudly instead of losing determinism.
     private nonisolated static func id(_ index: Int) -> UUID {
         UUID(uuidString: String(format: "D1C7A7E0-0000-4000-8000-%012X", index))!
     }
 
-    /// Uses `Calendar.autoupdatingCurrent`, the same calendar
-    /// `DictationHistoryView.sections` groups with, so the fixture's day
-    /// boundaries and the view's can never disagree.
+    // Caller passes Calendar.autoupdatingCurrent to match DictationHistoryView grouping.
     private nonisolated static func date(
         dayOffset: Int,
         hour: Int,

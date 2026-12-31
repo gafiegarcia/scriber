@@ -36,22 +36,10 @@ struct DismissalCountdown: Equatable {
     }
 }
 
-/// How long Cancel and Confirm take to arrive, and with them the status text and
-/// the meter sliding inward to make room. SwiftUI owns all of it: the capsule
-/// around them does not move, so there is nothing for this to keep in step with.
-///
-/// Do not: give the capsule an animated width again and expect this to match it.
-/// Measured on the locked-recording widening back when it had one — the window
-/// covered 77% of its 80-point growth in a single frame and finished in 67ms,
-/// while the status text was still traveling 33ms after it had stopped. Both
-/// asked for this duration and neither delivered it, and the text swung 15.5
-/// points left to settle 3 points from where it began. Handing SwiftUI the
-/// capsule's width so they could share a clock was built and reverted:
-/// `NSGlassEffectView` re-renders its blur synchronously on every frame written
-/// to it, which drops the pill to roughly 5fps.
+/// SwiftUI-only duration for Cancel/Confirm arrival; do not animate the capsule width alongside it.
+/// Platform: `NSGlassEffectView` re-renders blur synchronously per frame (~5fps), and measured window resizes desynced (77% of 80pt in 1 frame, done in 67ms; text trailed 33ms and swung 15.5pt).
 private let pillResizeDuration: TimeInterval = 0.15
 
-/// What an update pill's buttons ask for.
 enum UpdatePillAction: Equatable {
     case whatsNew(version: String)
     case download
@@ -71,25 +59,16 @@ final class PillModel: ObservableObject {
     var onOpenInputSettings: (() -> Void)?
     var onRetry: (() -> Void)?
     var onRecover: (() -> Void)?
-    /// Drives the offline pill's Retry, which cannot work without a route.
     @Published var hasNetworkRoute = true
-    /// Lets the credits pill name when dictation works again. Carried here rather
-    /// than in the phase because it is the account's state, not the notice's.
+    /// Account state kept outside `AppPhase` so the credits pill can show the reset time.
     @Published var creditsResetAt: Date?
-    /// The limit a dictation ran into, when `startMeter` (`AppCoordinator`)
-    /// stopped it rather than the user. Carried beside the phase rather than in
-    /// it, so the ending keeps its own buttons, body and tint and only gains the
-    /// title, the See History and the pill that stays. Read through
-    /// `PillModel.limitStop`, which drops it on the phases that do not draw it.
+    /// Set when `startMeter` stops a recording at the limit; kept outside `AppPhase`. Read via `limitStop`.
     @Published var stoppedAtLimit: TimeInterval?
     var onCancelRecording: (() -> Void)?
     var onConfirmRecording: (() -> Void)?
     var onDismiss: (() -> Void)?
     var onUpdateAction: ((UpdatePillAction) -> Void)?
 
-    /// `stoppedAtLimit` where the phase draws it: the four layouts an ending
-    /// reached from a limit-stopped dictation can take. Every other phase shows
-    /// as it always does, flag or not.
     var limitStop: TimeInterval? {
         guard let stoppedAtLimit else { return nil }
         switch phase {
@@ -102,7 +81,6 @@ final class PillModel: ObservableObject {
     }
 }
 
-/// "Stopped at 20 minutes", or in seconds for a limit shortened for testing.
 private func limitStopTitle(_ limit: TimeInterval) -> String {
     let seconds = Int(limit.rounded())
     guard seconds % 60 == 0 else { return "Stopped at \(seconds) seconds" }
@@ -110,25 +88,8 @@ private func limitStopTitle(_ limit: TimeInterval) -> String {
     return "Stopped at \(minutes) \(minutes == 1 ? "minute" : "minutes")"
 }
 
-/// The pointer region that decides hover, and the one thing in the pill whose
-/// frame does not follow the capsule.
-///
-/// Platform: AppKit rebuilds a view's tracking areas when its geometry changes
-/// and re-evaluates them against a pointer that has not moved, which can deliver
-/// an exit. While the capsule's own width answered to hover, that exit shrank
-/// the capsule, which changed the geometry, which delivered another — 28 resizes
-/// in 1.43 seconds, measured, with the pointer motionless and never less than a
-/// point and a half inside the drawn capsule. This frame is set to the widest
-/// the phase can reach and then left alone, so the loop has nothing to feed on.
-///
-/// Known and unfixed: an `NSTrackingArea` is a rectangle and the capsule is not,
-/// so a sliver at each rounded end reads as hovered while the pointer is
-/// visibly outside the drawn shape — up to the 26-point corner radius at the
-/// very top and bottom rows, and nothing at all across the middle. Clicks there
-/// still reach the application underneath, because those are routed by the
-/// rendered pixels rather than by this. Closing it means dropping tracking areas
-/// for hand-rolled mouse tracking and a capsule hit test, which is a great deal
-/// of machinery for a sliver nobody has complained about.
+/// Platform: AppKit re-evaluates tracking areas on geometry change and can emit false exits (measured: 28 resizes in 1.43s on a motionless pointer), so keep this frame fixed per phase.
+/// Known: rectangular tracking areas over-report hover in the capsule corners (up to 26pt radius); clicks still pass through via rendered pixels.
 @MainActor
 private final class PillHoverRegion: NSView {
     var onHoverChanged: ((Bool) -> Void)?
@@ -136,8 +97,7 @@ private final class PillHoverRegion: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for area in trackingAreas { removeTrackingArea(area) }
-        // `activeAlways`: the pill floats over other people's apps, so hover has
-        // to work while Scriber is not the active application.
+        // `activeAlways` keeps hover working while another app is active.
         addTrackingArea(NSTrackingArea(
             rect: bounds,
             options: [.mouseEnteredAndExited, .activeAlways],
@@ -145,28 +105,18 @@ private final class PillHoverRegion: NSView {
         ))
     }
 
-    /// Never takes a click. Tracking areas are independent of hit testing, so
-    /// this reports the pointer without standing between it and the capsule's
-    /// own controls, or the application underneath.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func mouseEntered(with event: NSEvent) { onHoverChanged?(true) }
     override func mouseExited(with event: NSEvent) { onHoverChanged?(false) }
 }
 
-/// Platform: a borderless panel with a clear background already lets a click on
-/// a fully transparent pixel through to the application underneath — the window
-/// server routes by what was rendered, not by the window's frame. The panel is
-/// far wider than the capsule now, so that margin is points rather than a
-/// hairline; this hit test states the rule in Scriber's own code rather than
-/// leaving a 90-point band of someone else's window depending on it.
+/// Explicitly passes clicks outside the capsule through rather than relying solely on transparent-pixel routing.
 @MainActor
 private final class PillRootView: NSView {
     var capsuleFrame: () -> NSRect = { .zero }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        // `hitTest` is handed a point in the superview's coordinates; every
-        // frame this compares it against is in this view's own.
         let local = superview.map { convert(point, from: $0) } ?? point
         guard capsuleFrame().contains(local) else { return nil }
         return super.hitTest(point)
@@ -185,49 +135,14 @@ final class PillController {
     private let minimumHoverExitDismissalDelay: TimeInterval = 1.25
     private let hoverRegion = PillHoverRegion()
 
-    /// Every capsule phase shares this one panel, so the window neither resizes
-    /// nor recenters while a recording is on screen and the capsule moves inside
-    /// it instead. Measured: the widest capsule is the 460-point no-signal
-    /// notice and the tallest is the 60-point two-line ones, plus `glassMargin`
-    /// on all four sides. `panelSize(for:pillSize:)` grows it rather than let a
-    /// widened capsule overflow, so this staying in step is not load-bearing.
-    ///
-    /// The message boxes keep their own sizes and still resize the window. That
-    /// crossing changes the corner radius along with the frame, so it is never
-    /// animated and has nothing to gain from a shared panel.
+    /// Shared panel for capsule phases so the window never resizes mid-recording (message boxes resize directly).
+    /// Measured: 460pt max capsule width and 60pt max height, plus `glassMargin` on all sides.
     private static let capsulePanelSize = NSSize(width: 476, height: 76)
 
-    /// The width a one-liner takes whatever it says and whichever controls it
-    /// carries, unless its own content will not fit — see `.retryFoundNoWords`
-    /// and `.noSpeechDetected` in `pillSize(for:)`, which take fixed wider sizes.
-    /// No one-liner resizes while it is on screen, so nothing inside one is ever
-    /// moved by the capsule and by SwiftUI at once: the status text moves inward
-    /// to make room for Cancel and Confirm while the meter gives up the width
-    /// they take, and that is the only movement there is.
-    ///
-    /// A floor rather than a fixed size: a one-liner is never narrower than this
-    /// and grows only if its text needs more. Recording, transcribing, "Copied"
-    /// and "Canceled" all sit exactly on it, which is what keeps the recording
-    /// pill from changing width when its controls arrive.
-    ///
-    /// Two rows set the floor, as `PillFitAudit` measures them:
-    ///
-    /// - `.recording` locked, so both controls show, takes **150 points plus
-    ///   the meter**. The meter is the row's flexible child, so this width
-    ///   decides its size: 204 leaves it the 54 that `AudioLevelWaveform`'s pill
-    ///   minimum is set to.
-    /// - `.transcribing`, which shows Cancel unconditionally, fits at **201**
-    ///   with "Transcribing…" in it. Every "Retrying n/3…" is a point narrower.
-    ///
-    /// Change this only with `./scripts/smoke.sh` run afterwards, which fails
-    /// on either row outgrowing it. Hand arithmetic and a row rebuilt in a
-    /// harness have both been wrong about these numbers.
+    /// Floor for one-liners so recording stays fixed width as controls appear; run `./scripts/smoke.sh` after changing.
+    /// Measured (`PillFitAudit`): locked `.recording` needs 150pt + 54pt meter min (204pt); `.transcribing` needs 201pt.
     private static let oneLinerWidth: CGFloat = 204
 
-    /// A message pill's width less its text: insets, the leading glyph, the
-    /// dismissal countdown, and the gaps between them. Too small shows as a
-    /// cramped message rather than a wrong one, since the text is measured
-    /// against what is left.
     private static let messageChromeWidth: CGFloat = 110
 
     private static let log = Logger(subsystem: "com.gafiegarcia.scriber", category: "dictation")
@@ -261,22 +176,16 @@ final class PillController {
         panel.isOpaque = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
 
-        // SwiftUI glass only has this transparent panel's empty content to sample.
-        // AppKit glass can instead sample the window beneath this overlay.
+        // Platform: SwiftUI glass only samples this transparent panel; `NSGlassEffectView` samples windows underneath.
         let rootView = PillRootView(frame: NSRect(origin: .zero, size: PillController.capsulePanelSize))
         let hostingView = NSHostingView(rootView: PillView(model: model))
         hostingView.frame = glassView.bounds
         hostingView.autoresizingMask = [.width, .height]
-        // Do not: give the glass an autoresizing mask. The panel is wider than
-        // the capsule now, so a mask would stretch the glass to fill it; every
-        // capsule frame here is set deliberately.
+        // No autoresizing mask on `glassView`: the shared panel is wider than the capsule.
         glassView.style = .regular
         glassView.cornerRadius = glassView.bounds.height / 2
-        // `tintColor` is unused: it never composited anything visible against a
-        // SwiftUI-hosted `contentView` on this OS build, at any alpha up to 0.9.
-        // `PillView` paints its own tint layer into that hosted content instead.
-        // macOS 26 renders the same glass without the interactive response.
-        // SwiftUI's `.interactive()` is not a substitute, for the reason above.
+        // Platform: `NSGlassEffectView.tintColor` never composites over SwiftUI `contentView` (even at 0.9 alpha); `PillView` tints instead.
+        // macOS 26 renders without `effectIsInteractive`; SwiftUI `.interactive()` cannot substitute.
         if #available(macOS 27.0, *) {
             glassView.effectIsInteractive = true
         }
@@ -289,44 +198,21 @@ final class PillController {
         hoverRegion.onHoverChanged = { [weak self] isHovering in self?.setHovering(isHovering) }
     }
 
-    /// `autoDismiss` is disabled when the caller owns the pill's lifetime, so a
-    /// controller countdown and a caller countdown of the same length cannot race
-    /// and produce a hide immediately followed by a show.
-    ///
-    /// `stoppedAtLimit` is the limit a dictation ran into, for its ending only;
-    /// see `PillModel.stoppedAtLimit`. A pill carrying it never dismisses itself,
-    /// because a dictation left running for that long is one the user walked
-    /// away from.
+    /// Pass `autoDismiss: false` when the caller owns dismissal to avoid racing timers.
+    /// Limit-stopped pills (`stoppedAtLimit != nil`) never auto-dismiss.
     func update(_ phase: AppPhase, autoDismiss: Bool = true, stoppedAtLimit: TimeInterval? = nil) {
         clearAutoDismissal()
         model.stoppedAtLimit = stoppedAtLimit
         guard phase != .idle else {
-            // Do not: dismiss twice for one dictation. A dictation reaches idle
-            // once when the transcript arrives and again when delivery confirms,
-            // a few hundred milliseconds later. The second has a pill already
-            // gone to take down, and running it again clears the phase out from
-            // under whatever the first dismissal handed on to.
+            // Guard against a second `.idle` clearing the phase handed on after the first dismissal.
             guard isPresented else { return }
             resetHovering()
             hide(clearPhaseWhenFinished: true)
             return
         }
 
-        // Mount the new phase's content *before* the layout below, never after.
-        //
-        // `applyLayout` ends in a forced layout pass. Run while the hosted view
-        // still holds the outgoing phase, that pass sizes the glass against
-        // content about to be replaced, and the taller content wins: crossing
-        // from the recovery panel to `.transcribing` asked for a 296x68 panel and
-        // settled at 296x80, a capsule's radius on a box twelve points too tall.
-        // Recording never showed it because its own content is the short one.
-        // Animated only between two recordings, which is where Confirm arrives as
-        // a held recording locks and Cancel stops depending on the pointer. Every
-        // other change of phase replaces the row's words and symbol, and those are
-        // set rather than faded: a cross-fade there draws the new pill's body
-        // carrying the old pill's words, and the outgoing words are drawn at the
-        // outgoing phase's layout — which is how a dismissed notice flashed
-        // "Ready" below the capsule on the dictation after it.
+        // Set `model.phase` before `applyLayout`: its forced layout pass otherwise sizes against the outgoing taller phase (e.g. 296x68 settled at 296x80).
+        // Animate only recording-to-recording (Confirm arriving); cross-fading other phases draws stale text at the outgoing layout.
         if Self.isRecordingToRecording(from: model.phase, to: phase) {
             withAnimation(controlArrivalAnimation) { model.phase = phase }
         } else {
@@ -352,19 +238,12 @@ final class PillController {
         hide(clearPhaseWhenFinished: false)
     }
 
-    /// Confirm arriving as a held recording locks, which is a change of phase and
-    /// so cannot come from the pointer-keyed animation in `compactStatus`. A lock
-    /// happens once and is not flipped back and forth, so an explicit transaction
-    /// is safe here in a way it was not for hover. `nil` under Reduce Motion,
-    /// which `withAnimation` takes to mean no animation at all.
     private var controlArrivalAnimation: Animation? {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             ? nil
             : .easeInOut(duration: pillResizeDuration)
     }
 
-    /// Whether a change of phase leaves the row's words and symbol alone, so that
-    /// only Cancel and Confirm move. True between two recordings and nowhere else.
     private static func isRecordingToRecording(from: AppPhase, to: AppPhase) -> Bool {
         if case .recording = from, case .recording = to { return true }
         return false
@@ -372,30 +251,17 @@ final class PillController {
 
     private func setHovering(_ hovering: Bool) {
         guard hovering != model.isHovering else { return }
-        // Every transition, with where the pointer was and what the capsule held
-        // at the time. An exit reported while `inside` is true is the
-        // tracking-area loop `PillHoverRegion` defends against, and no reading of
-        // the accessibility tree can show it.
+        // `hover=false` with `inside=true` signals a `PillHoverRegion` tracking-area loop.
         let pointer = NSEvent.mouseLocation
         let capsule = panel.convertToScreen(glassView.frame)
         Self.log.notice("pill hover=\(hovering, privacy: .public) pointer=\(Int(pointer.x), privacy: .public),\(Int(pointer.y), privacy: .public) capsule=\(Int(capsule.minX), privacy: .public)-\(Int(capsule.maxX), privacy: .public) inside=\(capsule.contains(pointer), privacy: .public)")
-        // Only the model changes. Hovering no longer touches the pill's geometry
-        // at all: Cancel arrives inside a capsule that holds its width, which is
-        // what stopped the region under the pointer moving because of the pointer.
-        // Do not: wrap this in `withAnimation`. Hover flips faster than the
-        // animation runs, and an explicit transaction per flip starts a new
-        // animation from the old one's start value instead of retargeting from
-        // where it had got to — the timer jumped rather than sliding, measured by
-        // hovering in and out of a held recording repeatedly. The value-driven
-        // `.animation(_:value:)` in `compactStatus` owns this instead, which
-        // retargets.
+        // Do not wrap in `withAnimation`: rapid hover flips restart explicit transactions instead of retargeting.
+        // `compactStatus`'s `.animation(_:value:)` owns the transition and retargets cleanly.
         model.isHovering = hovering
         guard dismissalCountdown != nil else { return }
         hovering ? pauseAutoDismissal() : resumeAutoDismissal()
     }
 
-    /// A pill that reappears while the pointer happens to sit elsewhere must
-    /// never inherit a stale hovering state from before it was last hidden.
     private func resetHovering() {
         model.isHovering = false
     }
@@ -456,37 +322,23 @@ final class PillController {
             1.5
         case .permissionsRequired:
             8
-        // Both forms of "your text is on the clipboard, not in your app" get the
-        // same dwell. Either is news the user did not ask for and has to read, and
-        // 1.5 seconds was long enough to see something flash and not long enough
-        // to read it.
+        // 5s rather than 1.5s: unexpected clipboard fallback needs time to read.
         case .dictationCopied, .dictationBlockedBySecureField:
             5
-        // A History retry reaching the clipboard is the result that was asked for,
-        // so this one is a receipt rather than news. It is read at a glance, and
-        // holding it as long as an apology makes a deliberate action feel slow.
+        // Receipt for a user-initiated History retry, so shorter than fallback notices.
         case .transcriptCopied:
             1.5
         case .canceledTranscript, .noInternetConnection, .noSpeechDetected, .retryFoundNoWords:
             5
         case .credentialsUnusable, .transcriptionFailed, .noAudioSignal:
             6
-        // Do not: shorten this to the six `.noAudioSignal` gets. This arrives at
-        // the start, so the shortcut is still held and the user is still
-        // speaking; that one appears once they have finished and are already
-        // looking at the screen.
+        // Longer than `.noAudioSignal` (6s): arrives mid-speech while the shortcut is still held.
         case .inputVolumeZero:
             8
-        // Longer than the recovery panel it shares a shape with, because of when
-        // it arrives: the device dies mid-sentence, so this appears while the
-        // shortcut is still held and the user is still talking. Five seconds is
-        // gone before they have finished the sentence and looked up.
+        // Longer than the 5s recovery panel: device drops mid-sentence while the user is still speaking.
         case .inputDisconnected:
             8
-        // As long as the longest, because it is the only notice carrying a
-        // message nobody wrote for this pill — the system's own account of a
-        // failure, up to four lines of it, with no row in History to read it
-        // from afterwards. A notice that has grown to be read needs time to be.
+        // Longest dwell: up to 4 lines of system error text with no History row.
         case .dictationFailed:
             8
         case .update(.upToDate):
@@ -505,80 +357,27 @@ final class PillController {
             dictationFailureSize(for: message)
         case .canceledTranscript, .noInternetConnection:
             NSSize(width: 430, height: 104)
-        // Measured: every wording this body takes — with a reset named, without
-        // one, and at the longest phrase the formatter produces — wraps to
-        // exactly two lines against the 394 points the panel leaves, at 26
-        // points where a one-line body is 13. So it takes the same 120 that
-        // `.inputDisconnected`'s two-line body was fitted for, rather than the
-        // 104 the one-line offers use. A third line would need a body past 788
-        // points; the longest of these is 545.
-        //
-        // Only the credits readiness renders this way. The other credential
-        // states stay one-liners, below.
+        // Measured: longest body (545pt) wraps to 2 lines in the 394pt column; matches `.inputDisconnected` height.
         case .credentialsUnusable(.creditsExhausted):
             NSSize(width: 430, height: 120)
-        // Measured: its body is 486 points against the 394 the panel leaves, so
-        // it is the one recovery offer whose caption wraps. 16 points taller than
-        // the others, for the second line.
+        // Measured: 486pt body wraps to 2 lines in the 394pt column (+16pt over one-line offers).
         case .inputDisconnected:
             NSSize(width: 430, height: 120)
-        // One width for both, because they are the same notice in two subjects
-        // and appear in the same place — at different widths the second reads as
-        // the pill having moved rather than as a different notice, which is the
-        // reasoning the copied-result box and the failure box already share.
-        //
-        // Measured: 430 was fitted when the widest of the four rows was a
-        // 188-point title beside View Credits at 421x44, and the narrowest was
-        // "Permissions required" beside Review at 338. The four titles measure
-        // 134 to 188 at 13pt semibold, and the widest of them is now "ElevenLabs
-        // API key is missing" — still 188, but beside Update Key, which is
-        // narrower than View Credits. So 421 remains the ceiling and 430 clears
-        // it with a real gap rather than pinning the spacer at its floor.
-        // Re-measure the row itself, not the title, before any title grows past
-        // 188. Their captions never fitted
-        // any of it — "Enable Accessibility so Scriber can detect global shortcuts
-        // and insert text." wanted 390 points against the 245 left beside Review,
-        // and lost 144 of them to the ellipsis.
-        //
-        // Do not: count either row's chrome without the countdown ring. Both
-        // phases dwell, so both draw one, and leaving out its 16 points and the
-        // 10 beside them is what produced a 320 that still truncated.
+        // Shared width keeps notices visually anchored. Measured: widest row is 421pt (188pt title); 430pt clears it including the 16pt countdown ring + 10pt gap.
         case .permissionsRequired, .credentialsUnusable:
             NSSize(width: 430, height: 52)
-        // The most crowded pill Scriber draws: glyph, title, caption, countdown,
-        // Retry, See History and a dismiss. Its caption is the one Scriber does
-        // not write — a failed request supplies it — so this takes the widest
-        // pill there is rather than a width fitted to today's messages.
-        //
-        // Measured: 460 is the ceiling, not a preference. `panelSize` holds the
-        // capsule panel at 476 and the glass sits `glassMargin` inside each edge,
-        // so 460 is the widest pill that leaves the window alone; past it the
-        // panel grows and a capsule phase resizes the window, which
-        // `PRODUCT_SPEC.md` forbids. At 440 the row truncated captions Scriber
-        // writes itself — "ElevenLabs rate limit exceeded" wants 448.
+        // Measured: 460pt is the max capsule width inside the 476pt shared panel (`glassMargin` = 8pt); 440pt truncates "ElevenLabs rate limit exceeded" (448pt).
         case .transcriptionFailed:
             NSSize(width: 460, height: 60)
         case .noAudioSignal:
             NSSize(width: 460, height: 60)
-        // Measured: "No words detected" is 120 points against the 110 of chrome a
-        // countdown-only row needs. Read off the running app at four candidate
-        // widths: 204 and 210 both truncate the title, 230 does not.
-        //
-        // Do not: pull this down to `oneLinerWidth` to spare the transition into
-        // it the 26-point step. That was tried at 204 and at 210 and truncated at
-        // both; closing the step costs either this pill's leading glyph or the
-        // whole family's floor.
+        // Measured: 120pt title + 110pt chrome truncates at 204pt and 210pt; 230pt fits.
         case .retryFoundNoWords:
             NSSize(width: 230, height: 52)
-        // Measured at 364 on its own row, not derived from `.retryFoundNoWords`
-        // above. It shares that pill's title and leading glyph and carries two
-        // things it does not — Check Input and a dismiss control — so the two
-        // widths no longer move together.
+        // Measured independently of `.retryFoundNoWords` (adds Check Input + dismiss).
         case .noSpeechDetected:
             NSSize(width: 364, height: 52)
-        // Measured: "Input volume is zero" is 127 points against the 120 of
-        // `.noSpeechDetected` above, which this matches in every other part — one
-        // line, Check Input, a countdown and a dismiss.
+        // Measured: 127pt title vs `.noSpeechDetected`'s 120pt (+7pt).
         case .inputVolumeZero:
             NSSize(width: 371, height: 52)
         case .message(let text):
@@ -590,19 +389,16 @@ final class PillController {
         }
     }
 
-    /// The sizes a limit-stopped ending takes where its longer title, its
-    /// subtitle or its See History does not fit the phase's own. `nil` keeps the
-    /// phase's size. `PillFitAudit.limitSamples` measures every one of these.
+    /// Overrides for limit-stopped endings measured by `PillFitAudit.limitSamples`.
     private func limitStopSize(for phase: AppPhase) -> NSSize? {
         switch phase {
-        // Measured: the offline body, opened by its own title, wraps to a
-        // second line, so it takes the two-line offers' height.
+        // Measured: leading limit title wraps the offline body to 2 lines.
         case .noInternetConnection:
             NSSize(width: 430, height: 120)
-        // Measured: 449 points with See History beside Update Key.
+        // Measured: 449pt with See History beside Update Key.
         case .credentialsUnusable(let readiness) where readiness != .creditsExhausted:
             NSSize(width: 460, height: 60)
-        // Measured: 345 points, so it keeps its width and gains the subtitle's height.
+        // Measured: 345pt width; adds height for the subtitle.
         case .noSpeechDetected:
             NSSize(width: 364, height: 60)
         default:
@@ -610,14 +406,8 @@ final class PillController {
         }
     }
 
-    /// One width per step, whatever version it names, so a version string never
-    /// moves the pill.
-    ///
-    /// Measured by `PillFitAudit` with "v10.10.10", which no Scriber version is
-    /// near: Checking 259, Downloading 267, up to date 263, Ready 326, the failed
-    /// check 338, the failed download 378, Available 415. The three one-liners
-    /// share the widest of them, so a check landing on "up to date" and a
-    /// download following a check do not change the pill's width.
+    /// Fixed width per step so version strings never shift the pill.
+    /// Measured (`PillFitAudit`, "v10.10.10"): checking 259, downloading 267, upToDate 263, ready 326, checkFailed 338, downloadFailed 378, available 415.
     private static func updateWidth(for step: UpdateFlowStep) -> CGFloat {
         switch step {
         case .checking, .downloading, .upToDate: 274
@@ -628,9 +418,6 @@ final class PillController {
         }
     }
 
-    /// A message is whatever the caller passed, and two of them are long enough
-    /// to have been truncated by the fixed width this replaces — the unavailable
-    /// microphone names a device, so its length is not even known here.
     private func messageWidth(for text: String) -> CGFloat {
         let measured = ceil((text as NSString).size(
             withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold)]
@@ -650,10 +437,7 @@ final class PillController {
         )
     }
 
-    /// The capsule is centered across the panel and sits `glassMargin` up from its
-    /// bottom edge, so the 52-point one-liners and the 60-point two-liners rest
-    /// on the same line above the screen's edge rather than being centered against
-    /// each other.
+    /// Anchored `glassMargin` above the bottom edge so 52pt and 60pt pills share one baseline.
     private func glassFrame(pillSize: NSSize, panelSize: NSSize) -> NSRect {
         NSRect(
             x: ((panelSize.width - pillSize.width) / 2).rounded(),
@@ -669,14 +453,10 @@ final class PillController {
         let desiredGlassFrame = glassFrame(pillSize: desiredPillSize, panelSize: desiredPanelSize)
         let desiredCornerRadius = CGFloat(phase.pillCornerRadius(height: Double(desiredPillSize.height)))
 
-        // Captured before anything below mutates them, so the settled line at the
-        // end can report on the same resize this one describes.
         let didResizePanel = desiredPanelSize != currentPanelSize
         let wasVisible = panel.isVisible
 
-        // Recording republishes its phase ten times a second to move the waveform
-        // and tick the timer, so most calls here change no geometry at all.
-        // Writing the destination anyway costs two forced layout passes per tick.
+        // Recording republishes at 10 Hz for waveform/timer; skip redundant forced layout passes.
         if !didResizePanel,
            glassView.cornerRadius == desiredCornerRadius,
            glassView.frame == desiredGlassFrame {
@@ -684,14 +464,7 @@ final class PillController {
         }
 
         if didResizePanel {
-            // The panel only changes size crossing between the shared capsule
-            // panel and a message box, and that crossing is never animated: the
-            // corner radius changes with the frame and the two have to land
-            // together. Every one of them is logged with what was asked for and
-            // what the panel and glass actually held a moment before — a shape
-            // rendering outside its glass for one pass cannot be read from the
-            // accessibility tree, and reading the source has twice pointed at the
-            // wrong cause.
+            // Panel resizes only when crossing between capsule and message box (never animated).
             Self.log.notice("pill panel resize to=\(phase.logLabel, privacy: .public) panel=\(Int(self.currentPanelSize.width), privacy: .public)x\(Int(self.currentPanelSize.height), privacy: .public)->\(Int(desiredPanelSize.width), privacy: .public)x\(Int(desiredPanelSize.height), privacy: .public) glass=\(Int(self.glassView.frame.width), privacy: .public)x\(Int(self.glassView.frame.height), privacy: .public) radius=\(Int(self.glassView.cornerRadius), privacy: .public)->\(Int(desiredCornerRadius), privacy: .public)")
             let desiredPanelFrame = NSRect(
                 x: panel.frame.midX - desiredPanelSize.width / 2,
@@ -712,13 +485,9 @@ final class PillController {
             applyingGeometryInstantly { glassView.frame = desiredGlassFrame }
         }
 
-        // The region that decides hover is the capsule, exactly. Every one-liner
-        // is one width, so this never moves while a recording is on screen.
         hoverRegion.frame = desiredGlassFrame
 
-        // Apply the destination glass geometry directly on every phase change.
-        // Relying on layout alone can leave NSGlassEffectView rendering the
-        // fixed copied-result radius after its host shrinks back to a capsule.
+        // Platform: force layout and `cornerRadius` directly; layout alone can leave `NSGlassEffectView` with the message-box radius after shrinking to a capsule.
         applyingGeometryInstantly {
             panel.contentView?.layoutSubtreeIfNeeded()
             glassView.layoutSubtreeIfNeeded()
@@ -726,29 +495,14 @@ final class PillController {
         }
 
         if didResizePanel {
-            // Where the pill actually ended up, against what it asked for. The
-            // line before this one records only what it held going in, which
-            // cannot tell a frame that was never set from one that was set and
-            // then put back — the difference this pair was added to catch.
-            //
-            // `hosted` is the field that matters: it is the height of the
-            // SwiftUI content inside the glass, and a `hosted` that disagrees
-            // with the glass is this bug returning. On an animated resize the
-            // frame is still traveling when this runs, so `final` reporting the
-            // outgoing size there is expected and not a fault.
+            // `hosted` (SwiftUI content height) disagreeing with `glass` flags the layout-order bug.
             Self.log.notice(
                 "pill settled to=\(phase.logLabel, privacy: .public) wasVisible=\(wasVisible, privacy: .public) asked=\(Int(desiredPanelSize.width), privacy: .public)x\(Int(desiredPanelSize.height), privacy: .public) final=\(Int(self.panel.frame.width), privacy: .public)x\(Int(self.panel.frame.height), privacy: .public) glass=\(Int(self.glassView.frame.width), privacy: .public)x\(Int(self.glassView.frame.height), privacy: .public) hosted=\(Int(self.glassView.contentView?.frame.height ?? -1), privacy: .public) radius=\(Int(self.glassView.cornerRadius), privacy: .public)"
             )
         }
     }
 
-    /// Applies geometry with layer actions off, so nothing here can be caught
-    /// interpolating a frame or a corner radius that was meant to land at once.
-    ///
-    /// This is not what fixed the crooked capsule — that was the ordering in
-    /// `update` — and it has never been measured to change anything on its own.
-    /// It is kept because the rule it enforces is the one `PRODUCT_SPEC` states:
-    /// a crossing between the message box and the capsule is never animated.
+    /// Disables Core Animation layer actions so capsule/message-box crossings land instantaneously.
     private func applyingGeometryInstantly(_ body: () -> Void) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -757,9 +511,7 @@ final class PillController {
     }
 
     private func copiedResultSize(for text: String) -> NSSize {
-        // The two boxes Scriber draws share one width. They appear in the same
-        // place minutes apart, and at different widths the second reads as the
-        // window having moved rather than as a different notice.
+        // Shared width with `dictationFailureSize` so switching boxes stays visually anchored.
         let width: CGFloat = 430
         let previewFont = NSFont.systemFont(ofSize: 14)
         let previewWidth = width - 36 // Matches copiedResult's horizontal padding.
@@ -772,24 +524,12 @@ final class PillController {
         ).height)
         let previewHeight = min(max(lineHeight, measuredPreviewHeight), lineHeight * 4)
 
-        // The result has four rows, three 10-point gaps, 14-point vertical
-        // insets, and the 4 points the transcript takes above itself to separate
-        // it from the caption that belongs to the title. Keeping this calculation
-        // independent of SwiftUI layout avoids resizing the AppKit host in
-        // response to its own layout pass.
+        // 4 rows, 3×10pt gaps, 14pt vertical insets, +4pt top padding on the transcript; kept independent of SwiftUI layout to avoid resize feedback.
         let chromeHeight: CGFloat = 120
         return NSSize(width: width, height: chromeHeight + previewHeight)
     }
 
-    /// The same measured-height treatment `copiedResultSize` gives a transcript,
-    /// for the one notice whose text nobody wrote to fit: the system's own
-    /// account of a failed recording, with no History row to read it from later.
-    ///
-    /// Measured: at this width the message column is 394 points, which holds the
-    /// worst real string in two lines — a Cocoa permission failure with its
-    /// recovery suggestion appended runs about 760 points. Four lines is the cap
-    /// rather than the expectation: the width is set by how a short message looks,
-    /// since nearly every one of these is a single line.
+    /// Measured: 394pt column fits worst real errors in 2 lines (~760pt); capped at 4 lines.
     private func dictationFailureSize(for message: String) -> NSSize {
         let width: CGFloat = 430
         let messageFont = NSFont.systemFont(ofSize: 11)
@@ -802,16 +542,11 @@ final class PillController {
             context: nil
         ).height)
 
-        // Two rows, one 10-point gap, and 11-point vertical insets. No button
-        // row: this pill offers no recovery, which is what it exists to say.
+        // 2 rows, 1×10pt gap, 11pt vertical insets; no button row.
         let chromeHeight: CGFloat = 54
         return NSSize(width: width, height: chromeHeight + min(max(lineHeight, measured), lineHeight * 4))
     }
 
-    /// Every pill is put on screen at once. Scriber animates nothing here, and
-    /// what fading remains is AppKit's own for a utility-window panel, which is
-    /// left to AppKit deliberately: the rule being kept is that Scriber never
-    /// delays the user, not that no pixel ever fades.
     private func show() {
         isPresented = true
         positionPanel()
@@ -823,8 +558,6 @@ final class PillController {
         panel.orderFrontRegardless()
     }
 
-    /// The pill always leaves at once. Dismissal is the moment the user turns
-    /// back to their own work, so nothing here is worth waiting behind.
     private func hide(clearPhaseWhenFinished: Bool) {
         isPresented = false
         panel.orderOut(nil)
@@ -840,8 +573,7 @@ final class PillController {
 #endif
     }
 
-    /// The display the pointer is on, which is where a pill goes — not the one
-    /// holding the focused window, which delivery follows instead.
+    /// Uses the pointer's display rather than the focused window's display.
     static func screenHoldingPointer() -> NSScreen? {
         let screens = NSScreen.screens
         return PillScreen.index(holding: NSEvent.mouseLocation, in: screens.map(\.frame)).map { screens[$0] }
@@ -857,7 +589,6 @@ final class PillController {
 }
 
 #if DEBUG
-/// A phase's content measured against the glass `pillSize(for:)` gave it.
 struct PillFit {
     let glass: NSSize
     let content: NSSize
@@ -866,18 +597,8 @@ struct PillFit {
 }
 
 extension PillController {
-    /// Raises `phase` through `update`, as a dictation would, so every dwelling
-    /// phase draws its countdown ring; puts the pointer on the pill so every
-    /// hover-only control is in the row; then measures the same `PillView` on the
-    /// same model with nothing to cap its size.
-    ///
-    /// A capsule is one line and is measured at its ideal size — the width it
-    /// takes with nothing truncated. A box wraps its body on purpose, so only its
-    /// height is left free: what it needs at the glass's own width.
-    ///
-    /// Do not: measure a row rebuilt for the purpose. A copy of `compactStatus`
-    /// or `recoveryOffer` drifts from the real one and passes while the real
-    /// pill truncates.
+    /// Measures the real `PillView` on the hovered model (capsules unclipped horizontally; boxes wrapping at glass width).
+    /// Do not substitute a rebuilt row copy, which drifts from production layout.
     func measureFit(of phase: AppPhase, stoppedAtLimit: TimeInterval? = nil) -> PillFit {
         update(phase, stoppedAtLimit: stoppedAtLimit)
         model.isHovering = true
@@ -896,21 +617,11 @@ private struct PillView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
-    /// `NSGlassEffectView.tintColor` never composited anything visible against
-    /// this view's hosted content, at any alpha up to 0.9. This layer paints the
-    /// tint directly instead, weaker than the toast stack's 0.18 since a toast is
-    /// glass over Scriber's own window while this pill floats over whatever the
-    /// user is working in.
-    ///
-    /// Light glass washes an accent out, so it takes roughly twice the alpha to
-    /// separate green from amber there. This tracks the system appearance, which
-    /// is not the same as what the pill happens to be floating over: a light-mode
-    /// pill sitting on dark content gets the heavier tint anyway, and no API
-    /// reports the backdrop's luminance.
+    /// Paints tint directly because `NSGlassEffectView.tintColor` fails over SwiftUI content.
+    /// Light glass needs ~2× alpha vs dark (0.18 in toast stack over Scriber's own window); no API exposes backdrop luminance.
     private static let darkTintAlpha: CGFloat = 0.07
     private static let lightTintAlpha: CGFloat = 0.15
-    /// Faint over a light background is the accepted cost: raising this to satisfy
-    /// light overwhelms the rim on dark before it helps.
+    /// Raising this for light backdrops overwhelms the rim on dark.
     private static let specularAlpha: CGFloat = 0.18
 
     var body: some View {
@@ -918,16 +629,9 @@ private struct PillView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background { tintLayer.clipShape(pillShape(for: model.phase)) }
             .overlay { specularHighlight }
-            // The frame above is a maximum, not a size: content taller than the
-            // pill still expands past it, and the background and rim are drawn to
-            // that larger frame rather than to the glass behind it. Shrinking into
-            // a smaller phase gave the content one layout pass to decide the
-            // height, which drew the shape below the panel's bottom edge.
+            // `frame(maxWidth:maxHeight:)` does not clip taller content during a shrink pass.
             .clipShape(pillShape(for: model.phase))
-            // Do not: hang a tap gesture on this. The pill's surface triggers
-            // nothing — see the rule in `PRODUCT_SPEC.md`. The shape stays because
-            // it is what keeps the pill's own controls and its selectable text
-            // hit-testing against the capsule rather than its bounding rectangle.
+            // Keep shape for control/text hit-testing only; do not add a tap gesture on the pill surface.
             .contentShape(pillShape(for: model.phase))
     }
 
@@ -941,11 +645,7 @@ private struct PillView: View {
         }
     }
 
-    /// Neither `NSGlassEffectView` nor SwiftUI's `Glass` exposes a specular rim to
-    /// switch on, so the pill paints its own, following Apple's glass: the top and
-    /// bottom edges carry the light and the sides stay clear. The half-point
-    /// padding keeps the centered stroke inside the glass edge, which would
-    /// otherwise clip its outer half away.
+    /// Neither `NSGlassEffectView` nor SwiftUI `Glass` exposes a top/bottom specular rim; 0.5pt inset keeps the stroke unclipped.
     private var specularHighlight: some View {
         pillShape(for: model.phase)
             .stroke(
@@ -970,12 +670,7 @@ private struct PillView: View {
         case .dictationCopied(let text, let message):
             copiedResult(text: text, message: message, symbol: "checkmark.circle.fill")
         case .dictationBlockedBySecureField(let text, let message):
-            // Same heading as an ordinary copied result, because the same thing
-            // happened: the transcript is on the clipboard. The lock, the amber
-            // tint and the caption carry what is different. The title row is the
-            // narrowest in the panel — it shares with the icon, countdown and
-            // dismiss button, leaving about 293 points against the caption's 394 —
-            // so detail belongs in the caption, where there is room for it.
+            // Same heading as copied; title row has ~293pt vs caption's 394pt, so detail stays in the caption.
             copiedResult(text: text, message: message, symbol: "lock.fill")
         case .canceledTranscript:
             cancellationRecovery
@@ -992,10 +687,7 @@ private struct PillView: View {
         }
     }
 
-    /// No Retry, no See History: nothing was kept, so there is no row to open and
-    /// nothing to transcribe again. The message gets the whole width instead —
-    /// it is the only account of this failure the user will ever see, and it is
-    /// selectable because copying it into a bug report is what it is for.
+    /// No Retry/See History because nothing was saved; text is selectable for bug reports.
     private func dictationFailure(message: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
@@ -1020,10 +712,7 @@ private struct PillView: View {
 
     private var compactStatus: some View {
         HStack(spacing: 10) {
-            // A dictation in flight lays out from its Cancel control and puts its
-            // indicator on the trailing edge, so the status text starts at the
-            // same point whether the dictation is still recording or already
-            // transcribing, and Cancel does not move as one becomes the other.
+            // Busy states anchor from Cancel on the leading edge so status text stays fixed between recording and transcribing.
             if model.phase.isBusy {
                 if model.phase.showsCancelControl(isHovering: model.isHovering) {
                     recordingControl(
@@ -1033,15 +722,10 @@ private struct PillView: View {
                         action: { model.onCancelRecording?() }
                     )
                 }
-                // Measured: "10:00" is 38.1 points and every shorter time is
-                // 29.8, so a 40-point slot holds them all. Without it the pill's
-                // floor is set by the widest time and every shorter one leaves
-                // the difference sitting in the row.
+                // Measured: "10:00" is 38.1pt (shorter times 29.8pt); fixed 40pt slot keeps the pill floor stable.
                 statusText.frame(width: isRecording ? 40 : nil, alignment: .leading)
                 if isRecording {
-                    // No Spacer: the meter takes the room the controls are not
-                    // using, so the pill keeps one width either way and the space
-                    // beside the timer stays a gap rather than becoming a hole.
+                    // No Spacer: the waveform absorbs leftover width so the pill stays fixed width.
                     symbol
                 } else {
                     Spacer(minLength: 6)
@@ -1064,29 +748,14 @@ private struct PillView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 11)
-        // Keyed on the pointer alone, never on the phase. Hovering changes one
-        // thing in this row — whether Cancel is in it — so animating every change
-        // that lands with it animates only that control arriving and the text and
-        // meter making room. A phase change leaves `isHovering` alone, so it
-        // reaches nothing here: that is what keeps the row's words and symbol from
-        // crossfading, which drew the new pill's body carrying the old pill's
-        // words.
-        //
-        // Do not: key this on `showsCancelControl` again. It differs between
-        // phases as well as with the pointer, so every phase change flipped it and
-        // animated the whole row.
+        // Keyed on `isHovering` only (never `showsCancelControl` or `phase`) so phase changes never crossfade text/symbols.
         .animation(
             reduceMotion ? nil : .easeInOut(duration: pillResizeDuration),
             value: model.isHovering
         )
     }
 
-    /// The outward pull is deliberate. The capsule's rounded end is a circle of
-    /// the pill's half-height — 26 points — so a 28-point control shares its
-    /// center only when its outer edge sits 12 points from the pill's, and the
-    /// row's own inset is 18. The 6 points come off the outer side alone: the
-    /// gap between a control and the element beside it stays at the row's
-    /// spacing, which is what keeps the status text where it was.
+    /// Negative 6pt outer padding aligns the 28pt button concentrically with the 26pt capsule radius (12pt edge inset vs row's 18pt).
     private func recordingControl(
         systemImage: String,
         label: String,
@@ -1113,15 +782,8 @@ private struct PillView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(isCountingDown ? AnyShapeStyle(Color.black) : AnyShapeStyle(.primary))
                 .background {
-                    // Platform: `NSGlassEffectView` recolours its content by the
-                    // backdrop's luminance — the same orange rendered #FEFCA2 in
-                    // dark mode over a bright app and #CF5D00 in light mode over a
-                    // dark one. Measured: amber text read 1.0:1 to 2.0:1 wherever
-                    // the app behind was the opposite brightness of the appearance;
-                    // black on this fill reads 4.3:1 at worst, with the Liquid Glass
-                    // slider at its clearest. Drawn outside the text's frame so the
-                    // digits do not move: 5 points of the 10 beside Cancel, and of
-                    // the 10 the timer's slot spares.
+                    // Platform: `NSGlassEffectView` recolors orange by backdrop luminance (#FEFCA2 dark / #CF5D00 light; 1.0–2.0:1 contrast).
+                    // Black on orange holds >=4.3:1 worst-case; negative padding keeps digits stationary.
                     if isCountingDown {
                         Capsule().fill(Color.orange).padding(.horizontal, -5).padding(.vertical, -2)
                     }
@@ -1133,13 +795,7 @@ private struct PillView: View {
                     .lineLimit(1)
             }
         }
-        // The words are replaced, never animated between. Without this, a timer
-        // that ticks in the same transaction as the pointer arriving is treated
-        // as a different view and crossfaded: the recording pill drew "0:02" and
-        // "0:03" at once, the outgoing one sliding off the capsule's left edge
-        // while Cancel came in. It reproduced on roughly one hover in three,
-        // being the odds of a flip landing on a second boundary — the pill
-        // republishes ten times a second.
+        // Prevent SwiftUI from crossfading timer ticks that land in a hover animation transaction (~1 in 3 hovers at 10 Hz).
         .contentTransition(.identity)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityTitle)
@@ -1151,15 +807,13 @@ private struct PillView: View {
         return false
     }
 
-    /// The recording pill shows a timer and nothing else, so VoiceOver is told
-    /// what the pill is rather than being handed four digits.
+    /// Recording shows only a timer visually, so VoiceOver gets an explicit title.
     private var accessibilityTitle: String {
         if case .recording = model.phase { return "Recording" }
         return title
     }
 
-    /// Read when the element is focused rather than announced as it changes, so
-    /// a timer that ticks every second never talks over anything.
+    /// Read on focus rather than announced on every tick.
     private var accessibilityDetail: String? {
         guard let timer = recordingTimer else { return subtitle }
         return timer.isCountdown ? "\(timer.formatted) left" : timer.formatted
@@ -1170,9 +824,7 @@ private struct PillView: View {
         return RecordingLimit.timer(elapsed: elapsed, untilLimit: untilLimit)
     }
 
-    /// The last minute before the limit is drawn on amber, the one colour the
-    /// recording pill does not already use. Visual only: the microphone is open,
-    /// so a sound would be recorded into the dictation.
+    /// Visual-only last-minute warning: audio cues would record into the open mic.
     private var isCountingDown: Bool {
         recordingTimer?.isCountdown == true
     }
@@ -1187,17 +839,6 @@ private struct PillView: View {
         )
     }
 
-    /// The same offer the canceled dictation makes, for a recording that never
-    /// went out. Retry is dead until this Mac has a route again: pressing a
-    /// button that cannot possibly work is a worse answer than one that says so.
-    /// The one credential notice that is not an instruction. Nothing was refused
-    /// before it happened and nothing was lost when it did, so it leads with where
-    /// the dictation went and offers the way to it — View Credits is the fix, but
-    /// See History is the reassurance, and the reassurance is what is wanted in
-    /// the second after a long thought failed to transcribe.
-    ///
-    /// Tinted amber like every warning, and shaped like the other recovery offers
-    /// rather than like the credential one-liners it no longer behaves as.
     private var creditsRecovery: some View {
         recoveryOffer(
             title: CredentialReadiness.creditsExhausted.title,
@@ -1227,9 +868,6 @@ private struct PillView: View {
         )
     }
 
-    /// The device went away mid-dictation. Recover, not a name of its own: the
-    /// button does what the canceled dictation's does, and one action under two
-    /// names is the inconsistency, not the shared word.
     private var inputDisconnectionRecovery: some View {
         recoveryOffer(
             title: "Microphone disconnected",
@@ -1241,9 +879,6 @@ private struct PillView: View {
         )
     }
 
-    /// - Parameter symbol: drawn ahead of the title, in the phase's own tone.
-    ///   Only the tinted offer carries one; the neutral two would be marking a
-    ///   recording that is waiting intact as something to worry about.
     private func recoveryOffer(
         title: String,
         body: String,
@@ -1252,8 +887,7 @@ private struct PillView: View {
         symbol: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
-        // A limit-stopped dictation leads with the limit, and the offer's own
-        // title opens its body instead.
+        // Limit-stopped dictations lead with the limit; the offer title prefixes the body.
         let limitTitle = model.limitStop.map(limitStopTitle)
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 9) {
@@ -1273,10 +907,7 @@ private struct PillView: View {
 
             HStack(spacing: 8) {
                 Spacer()
-                // Do not: mark this `.borderedProminent`. The pill is never the
-                // key window, and macOS draws a prominent button in a window that
-                // is not key exactly like a plain one. The offer leads the row
-                // instead.
+                // Do not use `.borderedProminent`: macOS draws it identically to plain in a non-key panel.
                 Button(actionTitle, action: action)
                     .disabled(!isActionEnabled)
                     .controlSize(.small)
@@ -1307,9 +938,7 @@ private struct PillView: View {
             Text(text)
                 .font(.system(size: 14))
                 .foregroundStyle(.primary)
-                // The caption above belongs to the title and the transcript does
-                // not, so the transcript takes more air than the row gap gives.
-                // Counted in `copiedResultSize`'s chrome — change both together.
+                // Extra gap separates transcript from title's caption; mirrored in `copiedResultSize`.
                 .padding(.top, 4)
                 .lineLimit(4)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1365,10 +994,7 @@ private struct PillView: View {
         }
     }
 
-    /// Every update step offers a way to hide it, because the user started it
-    /// and may want it off their work. One that is still working shows that
-    /// only under the pointer, the way a held recording's Cancel does. It is laid
-    /// out either way, so the title never moves when it arrives.
+    /// In-progress steps reveal Dismiss on hover while keeping layout space reserved.
     @ViewBuilder private func updateActions(_ step: UpdateFlowStep) -> some View {
         switch step {
         case .checking, .downloading:
@@ -1390,56 +1016,38 @@ private struct PillView: View {
         }
     }
 
-    /// Which glyph appears is still per phase; only its color comes from the
-    /// outcome, so a glyph and the glass behind it can never disagree.
     private var toneAccent: Color { model.phase.pillTone.accent ?? .primary }
 
-    /// A limit-stopped ending leads with the limit and moves the phase's own
-    /// title down a line. A failed transcription keeps its reason there instead,
-    /// since that line is the only place the one-liner has for it.
     private var title: String { model.limitStop.map(limitStopTitle) ?? phaseTitle }
 
     private var subtitle: String? {
         guard model.limitStop != nil else { return phaseSubtitle }
-        // Measured: "Transcription failed: Connection timed out" wants 480
-        // points of a pill that cannot pass 460, beside Retry and See History.
+        // Measured: "Transcription failed: Connection timed out" needs 480pt vs the 460pt cap beside Retry/See History.
         if case .transcriptionFailed(let message) = model.phase { return "Failed: \(message)" }
         return phaseTitle
     }
 
     private var phaseTitle: String {
         switch model.phase {
-        // Do not: read this as a pill Scriber presents. `update` hides the panel
-        // on `.idle` and returns without showing one, so no pill is ever raised
-        // for this phase. The case exists because the switch is exhaustive, which
-        // is what keeps a phase added later from slipping past without a title.
+        // Unreachable visually (`update` hides on `.idle`); kept for exhaustive switching.
         case .idle: "Ready"
-        // The timer alone. A red level meter running beside a stopwatch inside
-        // the dictation app's own pill does not need to be told it is recording,
-        // and the word cost 73 points of a pill that floats over the user's work.
-        // `PillView`'s accessibility label carries it for VoiceOver.
+        // Timer only ("Recording" adds 73pt); `accessibilityTitle` carries it for VoiceOver.
         case .recording(_, let elapsed, let untilLimit, _):
             RecordingLimit.timer(elapsed: elapsed, untilLimit: untilLimit).formatted
         case .transcribing(let attempt, let delay):
             if attempt == 1, delay == nil { "Transcribing…" }
             else { "Retrying \(min(attempt + (delay == nil ? 0 : 1), 3))/3…" }
-        // Only `.transcriptCopied` reaches this: `.dictationCopied` always renders
-        // expanded and titles itself there. The two say different things on
-        // purpose — a History retry reaching the clipboard is the intended result,
-        // so this one must not read like the apology the expanded pill is making.
+        // Only `.transcriptCopied` (History retry receipt) hits this; `.dictationCopied` renders expanded.
         case .dictationCopied, .transcriptCopied: "Copied"
         case .dictationBlockedBySecureField: "Copied"
         case .canceledTranscript: "You can recover your canceled dictation"
         case .noInternetConnection: "No internet connection"
-        // Never drawn from here either — `.inputDisconnected` renders as the
-        // recovery panel, which titles itself.
+        // Unreachable visually (renders via recovery panel); kept for exhaustive switching.
         case .inputDisconnected: "Microphone disconnected"
         case .permissionsRequired: "Permissions required"
         case .credentialsUnusable(let readiness): readiness.title
         case .transcriptionFailed: "Transcription failed"
-        // Never drawn from here — `.dictationFailed` renders expanded and titles
-        // itself there — but the switch is exhaustive so that a phase added later
-        // cannot slip past it.
+        // Unreachable visually (renders expanded); kept for exhaustive switching.
         case .dictationFailed: "Dictation failed"
         case .noSpeechDetected, .retryFoundNoWords: "No words detected"
         case .noAudioSignal: "No sound from the microphone"
@@ -1461,37 +1069,18 @@ private struct PillView: View {
         }
     }
 
-    /// The permission, credential and no-words pills carry none. Their captions
-    /// said what their titles and buttons already do — Review opens Settings on
-    /// the tab naming the missing permission, "ElevenLabs API key is missing"
-    /// leaves nothing for a second line to add, and "No words detected" above
-    /// Check Input said it twice — and the first two were too long to fit beside
-    /// that button anyway. The window's own banner still carries the full
-    /// message, which is where it is read.
     private var phaseSubtitle: String? {
         switch model.phase {
         case .canceledTranscript: "Recover pastes it wherever your cursor is now"
         case .dictationCopied(_, let message), .dictationBlockedBySecureField(_, let message),
              .transcriptionFailed(let message): message
-        // Keep this short: the compact pill gives its subtitle one line and
-        // truncates, and this phase also carries a countdown, an action, and a
-        // dismiss control on the same row. The cause goes here; the fix is the
-        // button.
+        // Keep short: one line shared with countdown, Check Input, and dismiss.
         case .noAudioSignal: "Check the selected input and its volume"
         default: nil
         }
     }
 
-    /// A row's trailing controls, in the order every pill in the app uses: what
-    /// the notice offers, then the countdown, then the dismiss control. The
-    /// countdown and the dismiss are one view rather than two so that a phase
-    /// added later cannot put a button between them — see the pill rules in
-    /// `PRODUCT_SPEC.md`. A phase offering no recovery carries the countdown
-    /// alone and leaves `Escape` as the way out: the dismiss control is what a
-    /// recovery is declined with, so there is nothing for it to sit beside.
-    ///
-    /// No button here is `.borderedProminent`, for the reason `recoveryOffer`
-    /// gives; the offer is told apart by leading the row.
+    /// Order: offer action, countdown, then dismiss (grouped via `dismissControls`); no `.borderedProminent` in non-key panels.
     @ViewBuilder private var actions: some View {
         switch model.phase {
         case .permissionsRequired:
@@ -1506,8 +1095,7 @@ private struct PillView: View {
                 Button("Update Key") { model.onOpenAPIKeySettings?() }
                     .controlSize(.small)
             }
-            // Every other ending a limit-stopped dictation can reach either
-            // offers See History already or has no row for it to open.
+            // Other limit-stopped endings already offer See History or have no saved row.
             if model.limitStop != nil {
                 Button("See History") { model.onOpen?() }.controlSize(.small)
             }
@@ -1516,14 +1104,7 @@ private struct PillView: View {
             Button("Retry") { model.onRetry?() }.controlSize(.small)
             Button("See History") { model.onOpen?() }.controlSize(.small)
             dismissControls
-        // No recovery to offer — the input it would send you to is not what was
-        // wrong — and no dismiss control either, which is what lets this pill sit
-        // at 230 rather than 270 and so arrive from `.transcribing` with 26 points
-        // to cross instead of 66. `Escape` and the countdown are the ways out.
-        //
-        // Do not: read this as the rule for every brief notice. A notice offering
-        // a recovery keeps its dismiss control, because a way to decline has to
-        // sit beside the way to accept.
+        // No dismiss button or recovery action: keeps width at 230pt instead of 270pt (26pt step from `.transcribing` vs 66pt); Escape/countdown exit.
         case .retryFoundNoWords:
             countdown
         case .noSpeechDetected, .noAudioSignal, .inputVolumeZero:
@@ -1584,9 +1165,7 @@ private struct DismissalCountdownView: View {
 }
 
 private extension RecordingTimer {
-    // Known and unfixed: an hour reads "60:00" rather than "1:00:00". Nothing can
-    // reach it while `startMeter` (`AppCoordinator`) stops a recording at
-    // `RecordingLimit.maximumDuration`.
+    // Known: renders 60 min as "60:00", unreachable while `RecordingLimit.maximumDuration` caps recordings.
     var formatted: String {
         String(format: "%d:%02d", seconds / 60, seconds % 60)
     }

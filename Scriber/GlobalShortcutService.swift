@@ -12,18 +12,13 @@ final class GlobalShortcutService {
     private static let log = Logger(subsystem: "com.gafiegarcia.scriber", category: "permissions")
 
     var onAction: ((ShortcutAction) -> Void)?
-    /// Whether a visible pill wants Escape. Cheap and synchronous on purpose:
-    /// the tap's return value gates the event, so this decision cannot be
-    /// deferred. It reads two properties and allocates nothing. The dismissal
-    /// itself arrives as an ordinary `.cancel` action.
+    /// Must stay cheap and synchronous; called inline inside the event tap callback.
     var pillConsumesEscape: (() -> Bool)?
     var onNonModifierKeyDown: (() -> Void)?
     var onAvailabilityChanged: ((Bool) -> Void)?
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
-    /// Every decision this tap makes. Kept in `ScriberCore` so it can be tested:
-    /// nothing in this file can be, and a mistake here stalls the whole machine.
     private var machine: ShortcutTapMachine
     private var pendingEffects: [ShortcutTapEffect] = []
     private var isDrainScheduled = false
@@ -44,9 +39,6 @@ final class GlobalShortcutService {
         machine.setMatchingSuspended(suspended, for: reason)
     }
 
-    /// `CGEvent.timestamp` counts in mach units, whose ratio to nanoseconds is
-    /// the machine's to state. One is 1:1 on Apple silicon; asking is what makes
-    /// that a fact rather than an assumption.
     private static let machTimebase: mach_timebase_info_data_t = {
         var info = mach_timebase_info_data_t()
         mach_timebase_info(&info)
@@ -58,10 +50,7 @@ final class GlobalShortcutService {
         return nanoseconds / 1_000_000_000
     }
 
-    /// Never call this from inside the tap's own callback. Its first act is
-    /// `stop()`, which releases the `CFMachPort` whose callout would be on the
-    /// stack. Everything the tap triggers is deferred a run-loop turn precisely so
-    /// that no handler can reach back here while the callback is still running.
+    /// Never call from the tap callback; `stop()` releases the active `CFMachPort` while its callout is on the stack.
     func start() {
         stop()
         let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
@@ -89,20 +78,11 @@ final class GlobalShortcutService {
                 kind: kind,
                 keyCode: keyCode,
                 modifiers: modifiers,
-                // Set only on keyDown; the other two report 0, which is what the
-                // machine wants for them. Without it a held chord reads as a
-                // stream of fresh presses.
                 isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
-                // When the key moved, not when this callback got to run. The tap is
-                // on the main run loop, so anything blocking the main thread — a
-                // Bluetooth headset changing mode inside Core Audio is a second of
-                // it — holds events in the queue, and a tap stamped late reads as a
-                // hold, which stops the recording it just started.
+                // Hardware event timestamp, so main-thread stalls do not turn a tap into a hold.
                 timestamp: GlobalShortcutService.seconds(fromMachTime: event.timestamp)
             )
-            // This tap is installed on the main run loop, so the callback is
-            // main-actor isolated. Deciding synchronously is essential: an
-            // asynchronous hop would return the event before it can be consumed.
+            // Main-run-loop tap; must decide synchronously to return nil and suppress the event.
             let suppress = MainActor.assumeIsolated { service.process(input) }
             return suppress ? nil : Unmanaged.passUnretained(event)
         }
@@ -131,7 +111,6 @@ final class GlobalShortcutService {
         runLoopSource = nil
         eventTap = nil
         machine.reset()
-        // Anything still queued was decided against a tap that no longer exists.
         pendingEffects.removeAll()
     }
 
@@ -141,9 +120,8 @@ final class GlobalShortcutService {
         Self.log.notice(
             "shortcutTap: disabled reason=\(timedOut ? "timeout" : "userInput", privacy: .public) access=\(access.rawValue, privacy: .public)"
         )
-        // Tear down a revoked tap immediately; re-arming a head-inserted HID tap in a loop
-        // freezes system input. Deleting Scriber's privacy row while running still stalls input
-        // briefly on macOS 27 (FB24936656); see MANUAL_CHECKS.md.
+        // Platform: tear down revoked taps immediately; re-arming a head-inserted HID tap freezes input.
+        // Deleting the privacy row while running still stalls input up to macOS 27.2 beta 2 (FB24936656); see MANUAL_CHECKS.md.
         guard access.isFull else {
             CGEvent.tapEnable(tap: eventTap, enable: false)
             onAvailabilityChanged?(false)
@@ -152,7 +130,6 @@ final class GlobalShortcutService {
             return
         }
         CGEvent.tapEnable(tap: eventTap, enable: true)
-        // Whatever was held while the tap was disabled released unseen.
         machine.reset()
         onAvailabilityChanged?(CGEvent.tapIsEnabled(tap: eventTap))
     }
@@ -163,17 +140,8 @@ final class GlobalShortcutService {
         return outcome.suppressesEvent
     }
 
-    /// Hands the work back to the run loop, so the callback returns the moment it
-    /// has decided. Starting a recording opens an `AVCaptureSession`, builds a
-    /// CoreAudio aggregate device, and asks the window server for every window on
-    /// screen — run inline, all of that happens while the system is blocked waiting
-    /// for this tap to reply, and a stalled callback takes the machine with it.
-    ///
-    /// One buffer drained by one task, not a task per effect: unstructured tasks
-    /// have no order relative to each other, and a press and release inverted
-    /// either leaves a recording nothing stops or stops one that never started.
-    /// Ordering comes from the array here. `DispatchQueue.main.async` is FIFO too,
-    /// but wants an `@escaping @Sendable` closure and this class is neither.
+    // Deferred out of the tap callback so effects never stall input or re-enter `stop()`.
+    // One drained buffer preserves FIFO order (unstructured Tasks can reorder press/release).
     private func schedule(_ effects: [ShortcutTapEffect]) {
         guard !effects.isEmpty else { return }
         pendingEffects.append(contentsOf: effects)

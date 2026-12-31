@@ -11,51 +11,20 @@ enum PasteResult: Sendable {
     static let noEditableTargetMessage = "No editable text box was focused"
 
     case inserted
-    /// A password box had the cursor. Scriber refuses to type a dictation into
-    /// one, and says so rather than falling through to a generic copied notice.
     case refusedSecureField
     case noEditableTarget(String)
     case failed(String)
 }
 
-/// Delivers a finished transcript to whatever text cursor is focused when
-/// transcription completes.
-///
-/// Two rules shape this type:
-///
-/// 1. Starting a recording must stay instantaneous. Nothing on the record-start
-///    path may send an Accessibility message, because those are synchronous
-///    cross-process calls whose cost is set by the destination app, not by
-///    Scriber. Target discovery therefore happens only at delivery time.
-/// 2. Delivery is confirmed by one thing: the destination requesting the
-///    concealed in-flight pasteboard item. The transcript is published only as a
-///    promise, so nothing can insert what it never asked for. Nothing observed
-///    after the paste is admitted as evidence — see `docs/PASTE_ENGINE.md`.
+/// Discovers the target only at delivery time (no AX calls on record-start).
+/// Confirms delivery solely via the promised pasteboard item being requested; see `docs/PASTE_ENGINE.md`.
 @MainActor
 final class PasteService {
-    /// Accessibility messages block the caller. macOS defaults to a 6-second
-    /// per-message timeout, and an unresponsive destination can spend all of it
-    /// while Scriber's main actor waits. Delivery never depends on Accessibility
-    /// succeeding, so every message is capped low enough to stay imperceptible.
+    // Overrides macOS's 6 s AX default so unresponsive apps cannot stall the main actor.
     private static let accessibilityMessagingTimeout: Float = 0.2
     private static let maximumInspectedAncestors = 8
-    /// How long a destination has to ask for the transcript before delivery is
-    /// called a failure. Nothing else is waited on, so this is the entire cost of
-    /// a dictation that goes nowhere, and a delivery that lands pays only the
-    /// time the destination actually took.
     private static let deliveryConfirmationBudget = Duration.milliseconds(1_000)
-    /// How long the transcript stays on the clipboard after a destination has
-    /// taken it, before the user's own clipboard goes back.
-    ///
-    /// Requesting the promised string is not the same as having finished pasting.
-    /// A destination may read the pasteboard more than once — once to see what is
-    /// on offer and again to insert — and restoring between those two reads hands
-    /// it the clipboard the user had before, which it then pastes instead of the
-    /// dictation. Google Docs does this in a table cell roughly one time in five.
-    ///
-    /// Nothing waits on this. The pill is already gone and the outcome is already
-    /// decided, so the delay costs the user nothing and only has to outlast a
-    /// destination finishing its own paste.
+    // Apps (e.g. Google Docs table cells) may read the pasteboard twice, so wait before restoring.
     private static let clipboardRestoreDelay = Duration.milliseconds(500)
     private static let transientPasteboardTypes = [
         NSPasteboard.PasteboardType("org.nspasteboard.TransientType"),
@@ -95,14 +64,8 @@ final class PasteService {
     }
 
     // MARK: - Delivery diagnostics
-    //
-    // Privacy-safe diagnostics for target selection. Scriber picks its paste target
-    // with `NSWorkspace.frontmostApplication`, but an LSUIElement app presenting a
-    // nonactivating panel can hold keyboard focus without becoming frontmost.
-    //
-    // Record process identities and Accessibility roles only. Never log transcript
-    // text: keeping in-flight dictation private is the whole point of the
-    // concealed-pasteboard design, and a log would undo it.
+
+    // Privacy: log process identities and AX roles/counts only — never transcript text or field contents.
 
     private static let diagnosticLog = Logger(
         subsystem: "com.gafiegarcia.scriber",
@@ -141,11 +104,6 @@ final class PasteService {
         Self.diagnosticLog.notice("delivery outcome=\(outcome, privacy: .public)")
     }
 
-    /// The inputs to the confirmation decision, so a delivery that was reported
-    /// wrongly can be read back rather than reasoned about. Counts only — never
-    /// the transcript, and never a field's contents.
-    ///
-    /// `asked` is the whole decision. `elapsedMs` is what it cost.
     private func logDeliveryEvidence(askedCount: Int, elapsedMilliseconds: Int) {
         Self.diagnosticLog.notice("""
         delivery evidence asked=\(askedCount, privacy: .public) \
@@ -161,24 +119,13 @@ final class PasteService {
 
     // MARK: - Target discovery
 
-    /// The process delivery should paste into, and nothing else.
-    ///
-    /// What is focused is read for exactly one purpose: refusing a password box.
-    /// It is deliberately not consulted for anything else. Focus says where a
-    /// paste would land, never that one did, and a real search field held the
-    /// cursor through three deliveries that inserted nothing.
     private func resolveTarget() -> TargetResolution {
         guard let pid = currentTargetPID() else { return .none }
         guard !focusedAncestry(in: pid).contains(where: isSecureTextElement) else { return .secureField }
         return .target(FocusedTextTarget(pid: pid))
     }
 
-    /// The process delivery should paste into.
-    ///
-    /// Normally the frontmost application, but keyboard focus wins when the two
-    /// disagree. An accessory app presenting a nonactivating panel — Raycast's
-    /// command bar, and Scriber's own pill — holds focus without ever becoming
-    /// frontmost, and delivery must follow the caret the user can actually see.
+    // Nonactivating panels (e.g. Raycast) can hold keyboard focus without being frontmost.
     private func currentTargetPID() -> pid_t? {
         guard let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
         return keyboardFocusOwner(frontmostPID: frontmostPID) ?? frontmostPID
@@ -199,12 +146,7 @@ final class PasteService {
         return focusOwnerPID
     }
 
-    /// The focused element's bounded ancestry within one process, asked of the
-    /// application first and the system-wide element second.
-    ///
-    /// An empty result is not a failure and never refuses a paste. Zed and VS Code
-    /// keep their real editor out of the Accessibility tree entirely and still
-    /// accept an ordinary Command-V.
+    // Empty result never refuses a paste; editors like Zed/VS Code omit their surface from AX.
     private func focusedAncestry(in pid: pid_t) -> [AXUIElement] {
         let application = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(application, Self.accessibilityMessagingTimeout)
@@ -219,12 +161,7 @@ final class PasteService {
         return ancestry(of: deepestFocus(from: focused))
     }
 
-    /// Follows focus downwards to the element that actually holds the caret.
-    ///
-    /// An application can answer `AXFocusedUIElement` with a container that
-    /// answers the same question again — Zen names the page's `AXWebArea`, which
-    /// names the editor inside it. `ancestry(of:)` only ever walks upwards, so
-    /// stopping at the container would hide a secure field sitting underneath it.
+    // Follow nested `AXFocusedUIElement` (e.g. `AXWebArea`) so upward walks do not miss inner secure fields.
     private func deepestFocus(from element: AXUIElement) -> AXUIElement {
         var current = element
         for _ in 0..<Self.maximumInspectedAncestors {
@@ -239,9 +176,6 @@ final class PasteService {
         ancestry.contains { isEditableTextElement($0) || isSecureTextElement($0) }
     }
 
-    /// The focused element plus a bounded ancestor chain. Web-backed apps expose
-    /// the real editor as an editable ancestor rather than the focused node, so
-    /// both editable-ancestor attributes are consulted directly.
     private func ancestry(of focused: AXUIElement) -> [AXUIElement] {
         var ancestry = [focused]
         var current = focused
@@ -304,16 +238,11 @@ final class PasteService {
         _ text: String,
         into currentTarget: FocusedTextTarget
     ) async -> PasteResult {
-        // Re-resolve rather than comparing against the frontmost app: when focus
-        // sits in a nonactivating panel the target is deliberately not frontmost.
         guard currentTargetPID() == currentTarget.pid else {
             return .failed("The focused app changed before Scriber could paste.")
         }
 
         let pasteboard = NSPasteboard.general
-        // Measurement only; delete with the roadmap item. `capture` reads out
-        // every type of every item already on the clipboard, so its cost is set
-        // by what the user last copied — an image is not the same as a word.
         let snapshot = PasteboardSnapshot.capture(pasteboard)
         pasteboard.clearContents()
         let pasteboardReadProbe = PasteboardReadProbe(text: text)
@@ -328,11 +257,6 @@ final class PasteService {
             snapshot.restore(pasteboard)
             return .failed("The transcription could not be placed on the clipboard.")
         }
-        // No settle before the keystroke. `writeObjects` is synchronous and every
-        // write above is checked, so the pasteboard already holds the transcript
-        // when this line is reached; the Command-V cannot outrun it. A 75 ms sleep
-        // sat here, added by the same undocumented commit as the Paste menu item,
-        // waiting on a step AppKit does not have.
         let transcriptChangeCount = pasteboard.changeCount
         let deliveryStarted = ContinuousClock().now
         guard await postPasteShortcut(to: currentTarget.pid) else {
@@ -348,31 +272,13 @@ final class PasteService {
             elapsedMilliseconds: deliveryStarted.duration(to: ContinuousClock().now).milliseconds
         )
         guard PasteConfirmationPolicy.confirmsInsertion(pasteboardDataRequested: requested) else {
-            // Nothing asked for the promised transcript, so nothing inserted it.
-            // Leave it behind as ordinary text: the recovery pill points at the
-            // clipboard, and that is the only place the user reaches without
-            // opening a window.
             publishTranscriptAsOrdinaryText(text, expectedChangeCount: transcriptChangeCount)
             return .noEditableTarget("No text box was focused to paste into")
         }
-        // The destination has the transcript, so the user's own clipboard can come
-        // back. A dictation that lands leaves no trace on it, the way pressing
-        // Command-V yourself would not — but not yet, and not on this path.
         scheduleClipboardRestore(snapshot, expectedChangeCount: transcriptChangeCount)
         return .inserted
     }
 
-    /// Waits for the destination to ask for the promised transcript.
-    ///
-    /// This is the only thing delivery ever waits on, and the only thing that can
-    /// confirm it. The transcript is published as a promise, so it does not exist
-    /// until something asks; a destination that never asked cannot have inserted
-    /// it, and one that asked was pasting.
-    ///
-    /// The one destination that ever seemed to break this — Raycast Notes on a
-    /// note that had just been opened, asking and inserting nothing — was asking
-    /// honestly. Its paste was handed the user's previous clipboard, because the
-    /// restore ran before it had finished reading. See `clipboardRestoreDelay`.
     private func waitForTranscriptToBeTaken(
         _ probe: PasteboardReadProbe,
         until deadline: ContinuousClock.Instant
@@ -385,13 +291,6 @@ final class PasteService {
         return probe.wasRequested
     }
 
-    /// Puts the user's clipboard back once the destination has had time to finish
-    /// pasting, rather than the moment it asked.
-    ///
-    /// `restoreIfUnchanged` is what makes the delay safe: anything writing to the
-    /// clipboard in the meantime — the user copying something, or the next
-    /// dictation — moves the change count, and the restore is abandoned rather
-    /// than overwriting it.
     private func scheduleClipboardRestore(_ snapshot: PasteboardSnapshot, expectedChangeCount: Int) {
         Task { @MainActor in
             try? await Task.sleep(for: Self.clipboardRestoreDelay)
@@ -402,9 +301,6 @@ final class PasteService {
         }
     }
 
-    /// Replaces the concealed in-flight item with a plain one, so a transcript
-    /// that could not be delivered behaves as though the user had copied it
-    /// themselves — a clipboard manager keeps it, and pasting it works.
     private func publishTranscriptAsOrdinaryText(_ text: String, expectedChangeCount: Int) {
         let pasteboard = NSPasteboard.general
         guard pasteboard.changeCount == expectedChangeCount else { return }
@@ -412,21 +308,8 @@ final class PasteService {
         pasteboard.setString(text, forType: .string)
     }
 
-    /// Command-V, and only Command-V.
-    ///
-    /// The event source is private rather than the combined session state, which
-    /// reflects the keys physically down right now. A modifier still held when
-    /// delivery fires — a hands-free dictation whose chord has not been released,
-    /// or a launcher hotkey — merges into a session-state event and turns this
-    /// into Shift-Command-V or Option-Command-V, which paste differently or not
-    /// at all. A private source carries only the flags set here.
-    ///
-    /// This is the only way Scriber asks a destination to paste. Two alternatives
-    /// were tried and must not come back. Pressing the destination's own Edit menu
-    /// item through Accessibility takes keyboard focus off the field being pasted
-    /// into, so the Paste it then performs has nowhere to go. Posting the event at
-    /// the HID level rather than into the target process (82b1bdd) fixed nothing
-    /// and made Google Docs paste the previous clipboard item.
+    // `.privateState` prevents physically held modifiers from turning Cmd-V into another chord.
+    // Use `postToPid`: AX Edit->Paste steals focus, and HID-level posting broke Google Docs pasting.
     private func postPasteShortcut(to pid: pid_t) async -> Bool {
         guard let source = CGEventSource(stateID: .privateState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
@@ -468,14 +351,10 @@ private extension Duration {
     }
 }
 
-/// The process a delivery is aimed at. Only the pid: everything else this once
-/// carried described what was focused, and none of it could confirm a paste.
 private struct FocusedTextTarget {
     let pid: pid_t
 }
 
-/// What target discovery found. A password box is kept distinct from finding
-/// nothing, because the two call for opposite things to be said to the user.
 private enum TargetResolution {
     case target(FocusedTextTarget)
     case secureField
@@ -501,10 +380,6 @@ private final class PasteboardReadProbe: NSObject, NSPasteboardItemDataProvider,
         lock.withLock { requested }
     }
 
-    /// How many times a destination asked for the promised transcript, whether or
-    /// not serving it succeeded. Separating this from `wasRequested` distinguishes
-    /// "nobody asked" from "somebody asked and Scriber failed to answer" — the two
-    /// look identical otherwise, and they call for opposite fixes.
     var requestCount: Int {
         lock.withLock { calls }
     }
@@ -535,8 +410,6 @@ private struct PasteboardSnapshot {
         return PasteboardSnapshot(items: items)
     }
 
-    /// Used when Scriber has already cleared the pasteboard but never published
-    /// a transcript, so the user's own clipboard would otherwise be lost.
     func restore(_ pasteboard: NSPasteboard) {
         pasteboard.clearContents()
         write(to: pasteboard)

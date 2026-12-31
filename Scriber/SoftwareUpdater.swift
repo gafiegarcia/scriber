@@ -3,29 +3,20 @@ import Combine
 import os
 import Sparkle
 
-/// Scriber's side of Sparkle. Sparkle finds, downloads, verifies and installs an
-/// update; this decides when one may install, and holds what Settings and the
-/// menu bar say about it.
-///
-/// It is Sparkle's user driver as well as its delegate, so Sparkle draws no
-/// window of its own: everything it would have shown arrives here and becomes
-/// the Settings status line or the menu bar's offer.
+/// Sparkle user driver and delegate; suppresses Sparkle's UI and decides when
+/// verified updates may install.
 @MainActor
 final class SoftwareUpdater: NSObject, ObservableObject {
     @Published private(set) var offer: UpdateOffer = .none
     @Published private(set) var isChecking = false
     @Published private(set) var checkError: String?
-    /// The check or update the user started from a menu, which the pill shows.
-    /// `nil` once it has ended — dismissed, replaced by a dictation, or never begun.
+    /// Active user-initiated menu update flow shown by the pill.
     @Published private(set) var flow: UpdateFlowStep?
-    /// Sparkle's own answer to whether a check may start. False while it is
-    /// downloading something in the background, which a menu check would only
-    /// collide with.
+    /// Mirrors `SPUUpdater.canCheckForUpdates` (false during background downloads).
     @Published private(set) var canCheck = false
 
     private static let log = Logger(subsystem: "com.gafiegarcia.scriber", category: "updates")
     private static let checkInterval: TimeInterval = 60 * 60 * 24
-    /// How often a waiting install looks again for the dictation it is waiting on.
     private static let busyRetryInterval: TimeInterval = 2
 
     private let preferences: Preferences
@@ -33,21 +24,16 @@ final class SoftwareUpdater: NSObject, ObservableObject {
     private var updater: SPUUpdater?
     private var cancellables = Set<AnyCancellable>()
 
-    /// The update the current Sparkle session is about, which
-    /// `showReady(toInstallAndRelaunch:)` is not told again.
+    /// Cached because `showReady(toInstallAndRelaunch:)` does not pass the appcast item.
     private var sessionUpdate: StagedUpdate?
-    /// Whoever asked for the update now — Install, a lock, a launch that found
-    /// one left over — is answered Install at the next point Sparkle asks.
     private var installRequested = false
-    /// A launch that found an update staged by an earlier one that never ran it.
     private var installsAtLaunch = false
     private var immediateInstall: (() -> Void)?
     private var waitingInstall: (lockBound: Bool, action: () -> Void)?
     private var waitTimer: Timer?
     private var screenLocked = false
     private var informationOnlyURL: URL?
-    /// Download pressed in the flow: download, then stop at Ready and ask,
-    /// whatever the switch says.
+    /// Downloads then stops at Ready regardless of `automaticallyUpdate`.
     private var flowStagesDownload = false
 
     init(preferences: Preferences, dictationWorkInFlight: @escaping () -> Bool) {
@@ -71,8 +57,6 @@ final class SoftwareUpdater: NSObject, ObservableObject {
             return
         }
 
-        // `$` publishes before the property changes, so the new value is the
-        // one handed in rather than the one read back.
         updater.publisher(for: \.canCheckForUpdates, options: [.initial, .new])
             .receive(on: DispatchQueue.main)
             .sink { [weak self] value in self?.canCheck = value }
@@ -84,8 +68,7 @@ final class SoftwareUpdater: NSObject, ObservableObject {
             .sink { [weak self] isOn in self?.automaticallyUpdateChanged(isOn) }
             .store(in: &cancellables)
 
-        // Platform: `com.apple.screenIsLocked` and `com.apple.screenIsUnlocked`
-        // are undocumented, and are the only signal that the lock screen is up.
+        // Platform: undocumented notifications; the only lock-screen signal on macOS.
         DistributedNotificationCenter.default()
             .publisher(for: Notification.Name("com.apple.screenIsLocked"))
             .sink { [weak self] _ in Task { @MainActor in self?.screenLockChanged(true) } }
@@ -101,16 +84,13 @@ final class SoftwareUpdater: NSObject, ObservableObject {
         }
     }
 
-    /// Check for Updates.
     func checkNow() {
         guard let updater, updater.canCheckForUpdates else { return }
         checkError = nil
         updater.checkForUpdates()
     }
 
-    /// Check for Updates… in either menu, and Try Again after a failed check.
-    /// Stops at Available whatever the switch says: a check the user asked for
-    /// asks before it downloads.
+    /// Stops at Available regardless of `automaticallyUpdate`.
     func beginCheckFlow() {
         guard let updater, updater.canCheckForUpdates, flow?.isWorking != true else { return }
         checkError = nil
@@ -119,8 +99,7 @@ final class SoftwareUpdater: NSObject, ObservableObject {
         updater.checkForUpdates()
     }
 
-    /// Download on the pill, **Update to vX** in the menu, and Try Again after a
-    /// failed download: download, then stop at Ready and ask.
+    /// Downloads then stops at Ready regardless of `automaticallyUpdate`.
     func beginDownloadFlow() {
         guard let updater, flow?.isWorking != true,
               let version = offer.version ?? flow?.version else { return }
@@ -137,16 +116,12 @@ final class SoftwareUpdater: NSObject, ObservableObject {
         updater.checkForUpdates()
     }
 
-    /// The pill was dismissed or replaced while its step only waited on the
-    /// user. A step still working carries on, and its next step comes back.
+    /// Clears non-working steps only; in-flight work resumes reporting on its next step.
     func endFlow() {
         guard let flow, !flow.isWorking else { return }
         self.flow = nil
     }
 
-    /// Install Now in Settings, Install with the switch off, and Relaunch Now in
-    /// the pill and the menu: download if need be, then install and relaunch as
-    /// soon as nothing a dictation started is still running.
     func install() {
         if let informationOnlyURL, case .available = offer {
             NSWorkspace.shared.open(informationOnlyURL)
@@ -162,16 +137,14 @@ final class SoftwareUpdater: NSObject, ObservableObject {
             return
         }
         guard let updater else { return }
-        // A session already running reaches `showUpdateFound` or
-        // `showReady(toInstallAndRelaunch:)`, both of which read the request.
+        // Active session reads `installRequested` in `showUpdateFound`/`showReady`.
         guard !updater.sessionInProgress else { return }
         if case .available(let version) = offer { offer = .downloading(version: version) }
         updater.checkForUpdates()
     }
 
     private func noteLaunch() {
-        // Do not: move these below the clearing of the records they read. The
-        // launch decides what to put on screen from them, and reads them once.
+        // Evaluate lazy launch flags before clearing `preferences.updateRelaunch` below.
         _ = AppLaunchConfiguration.relaunchesIntoStagedUpdate
         _ = AppLaunchConfiguration.updateRelaunch
         preferences.updateRelaunch = nil
@@ -191,8 +164,7 @@ final class SoftwareUpdater: NSObject, ObservableObject {
 
     private func apply(automaticallyUpdate isOn: Bool) {
         guard let updater else { return }
-        // Off still checks: an install switched off by accident must go on
-        // hearing about a security fix.
+        // Still checks when auto-update is off so updates stay visible.
         updater.automaticallyChecksForUpdates = true
         updater.updateCheckInterval = Self.checkInterval
         updater.automaticallyDownloadsUpdates = isOn
@@ -200,8 +172,6 @@ final class SoftwareUpdater: NSObject, ObservableObject {
 
     private func automaticallyUpdateChanged(_ isOn: Bool) {
         apply(automaticallyUpdate: isOn)
-        // An offer already on screen is downloaded now rather than at tomorrow's
-        // check, which is what switching this on asks for.
         if isOn, case .available = offer, let updater, !updater.sessionInProgress {
             updater.checkForUpdatesInBackground()
         }
@@ -212,8 +182,6 @@ final class SoftwareUpdater: NSObject, ObservableObject {
         if locked {
             scheduleLockInstallIfReady()
         } else if waitingInstall?.lockBound == true {
-            // Unlocked before the dictation it waited on finished: the moment
-            // it was waiting for has passed, and the user is back.
             waitingInstall = nil
             waitTimer?.invalidate()
             waitTimer = nil
@@ -232,9 +200,7 @@ final class SoftwareUpdater: NSObject, ObservableObject {
         scheduleLockInstallIfReady()
     }
 
-    /// Runs `action` once nothing a dictation started is still running. One
-    /// waiting install at a time; a newer request replaces an older one.
-    /// `lockBound` drops it if the screen unlocks first.
+    /// Replaces any pending install; `lockBound` cancels if the screen unlocks first.
     private func installWhenIdle(lockBound: Bool, _ action: @escaping () -> Void) {
         waitingInstall = (lockBound, action)
         attemptWaitingInstall()
@@ -266,8 +232,7 @@ final class SoftwareUpdater: NSObject, ObservableObject {
 
 extension SoftwareUpdater: SPUUserDriver {
     func show(_ request: SPUUpdatePermissionRequest, reply: @escaping (SUUpdatePermissionResponse) -> Void) {
-        // Legacy: `SUEnableAutomaticChecks` in Info.plist means Sparkle never
-        // asks. Answered anyway, since an unanswered request stalls the updater.
+        // Legacy: unused with `SUEnableAutomaticChecks`, but Sparkle stalls if left unanswered.
         reply(SUUpdatePermissionResponse(automaticUpdateChecks: true, sendSystemProfile: false))
     }
 
@@ -309,22 +274,17 @@ extension SoftwareUpdater: SPUUserDriver {
             reply(.dismiss)
         case .notDownloaded:
             if preferences.automaticallyUpdate {
-                // A check the user made with the switch on: download now, and
-                // `showReady(toInstallAndRelaunch:)` stages it.
                 offer = .downloading(version: update.version)
                 reply(.install)
             } else {
                 offer = .available(version: update.version)
-                // Dismissed rather than held: a held reply keeps the session
-                // open, and an open session stops the next day's check from
-                // finding anything newer. Install asks Sparkle again.
+                // Dismiss, do not hold: an open session blocks subsequent scheduled update checks.
                 reply(.dismiss)
             }
         case .downloaded, .installing:
             markStaged(update)
             flowStagesDownload = false
             if flow != nil { flow = .ready(version: update.version) }
-            // The installer is kept, and installs when Scriber quits.
             reply(.dismiss)
         @unknown default:
             reply(.dismiss)
@@ -382,8 +342,7 @@ extension SoftwareUpdater: SPUUserDriver {
             if flow != nil { flow = .ready(version: sessionUpdate.version) }
         }
         flowStagesDownload = false
-        // Platform: dismissing keeps the installer, which Sparkle may run when
-        // Scriber quits; a lock, or Relaunch Now, resumes it through `installNow`.
+        // Platform: dismissing preserves the staged installer for quit, lock, or `installNow`.
         reply(.dismiss)
     }
 
@@ -419,16 +378,13 @@ extension SoftwareUpdater: SPUUpdaterDelegate {
         if installRequested || installsAtLaunch {
             installWhenIdle(lockBound: false) { [weak self] in self?.installNow() }
         }
-        // Scriber decides when: at the next lock, or now if asked. Sparkle
-        // installs it on quit either way.
+        // Defer install timing to Scriber; Sparkle still installs on quit.
         return true
     }
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
         isChecking = false
-        // Do not: remove this because no path is known to reach it. Every cycle
-        // ends here, so a flow still working was never answered, and a flow left
-        // working holds the shortcut off until relaunch.
+        // Safety net: an unanswered working flow keeps the dictation shortcut disabled until relaunch.
         switch flow {
         case .checking:
             Self.log.error("update check ended without an answer")
@@ -441,20 +397,15 @@ extension SoftwareUpdater: SPUUpdaterDelegate {
             break
         }
         flowStagesDownload = false
-        // Only a check that got an answer counts, so an install that has never
-        // reached the appcast does not claim to be current.
         if error == nil || Self.isNoUpdate(error) { preferences.lastUpdateCheck = Date() }
     }
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: any Error) {
-        // A background check, which reaches no user driver method: an offer
-        // whose release was pulled goes with it.
+        // Background checks bypass the user driver; clear withdrawn offers here.
         if case .available = offer { offer = .none }
     }
 
-    /// Records what is on screen as Sparkle relaunches into the update, for the
-    /// new version to put back: an update never changes which Scriber windows
-    /// are open, whether it installed itself or the user asked for it.
+    /// Persists open windows so the relaunched version restores them.
     func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
         guard let build = sessionUpdate?.build ?? preferences.stagedUpdate?.build else { return }
         let open = NSApp.windows.filter(\.isVisible).compactMap { window -> UpdateRelaunch.Window? in
@@ -466,8 +417,6 @@ extension SoftwareUpdater: SPUUpdaterDelegate {
         Self.log.notice("relaunching into \(build, privacy: .public) with [\(open.map(\.rawValue).joined(separator: ","), privacy: .public)] open")
     }
 
-    // Do not: implement `updaterShouldRelaunchApplication` to keep a test build
-    // from relaunching. Answering no does not skip the relaunch, it cancels the
-    // install. `launchArguments` (`ScriberApp.swift`) is what keeps a relaunched
-    // test build a test build.
+    // Do not implement `updaterShouldRelaunchApplication` returning false — that cancels
+    // the install. Use `launchArguments` (`ScriberApp.swift`) to keep relaunched tests in test mode.
 }

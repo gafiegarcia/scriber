@@ -1,8 +1,7 @@
 import CoreAudio
 import Foundation
 
-/// Drives the mute tap without crossing into Swift concurrency or touching the supplied audio.
-/// Core Audio invokes this function on a real-time IO thread, so it must remain nonisolated.
+// Called on Core Audio's real-time IO thread; must stay nonisolated and discard buffers.
 private func discardAudioIOProc(
     _ device: AudioObjectID,
     _ now: UnsafePointer<AudioTimeStamp>,
@@ -15,27 +14,18 @@ private func discardAudioIOProc(
     noErr
 }
 
-/// The result of asking the system-audio mute service to begin silencing other apps.
-///
-/// An unavailable result is intentionally non-fatal: microphone dictation can continue
-/// without changing other apps' audio.
 enum OtherAudioMutingOutcome: Equatable, Sendable {
     case muted
     case alreadyMuted
     case unavailable(OSStatus)
 }
 
-/// The result of asking the system-audio mute service to restore other apps' audio.
 enum OtherAudioUnmutingOutcome: Equatable, Sendable {
     case restored
     case alreadyRestored
     case unavailable(OSStatus)
 }
 
-/// A mute that fails to start says nothing: the music carries on playing, which
-/// the user can hear, and nothing needs saying about a fact they are listening
-/// to. A mute that fails to *end* is the opposite — a Mac that stays silent for
-/// no visible reason, with a fix nobody would guess.
 enum OtherAudioMuteStatus: Equatable, Sendable {
     case unableToRestore
 
@@ -47,10 +37,6 @@ enum OtherAudioMuteStatus: Equatable, Sendable {
     }
 }
 
-/// A small boundary around the system-wide, temporary audio mute behavior.
-///
-/// Keeping this protocol independent of recording makes lifecycle behavior testable without
-/// creating a Core Audio tap or triggering the System Audio Recording permission flow.
 protocol OtherAudioMuting: AnyObject, Sendable {
     @discardableResult
     func beginMuting() async -> OtherAudioMutingOutcome
@@ -58,26 +44,15 @@ protocol OtherAudioMuting: AnyObject, Sendable {
     @discardableResult
     func endMuting() async -> OtherAudioUnmutingOutcome
 
-    /// For app termination only, where there is no later turn to finish in and a
-    /// tap outliving the process leaves the Mac silent.
+    /// Termination only; prevents an active tap from outliving the process.
     @discardableResult
     func endMutingImmediately() -> OtherAudioUnmutingOutcome
 }
 
-/// Temporarily silences every audio process except Scriber itself.
-///
-/// Core Audio only drives a process tap after an audio client reads it. The private aggregate
-/// device and IOProc below keep that tap active; their callback deliberately ignores every input
-/// buffer, so Scriber never inspects, copies, records, or persists another app's audio samples.
-///
-/// The app's current process object ID and bundle ID are both excluded. The bundle ID makes the
-/// exclusion survive Core Audio process-object recreation while `processRestoreEnabled` ensures
-/// newly launched non-Scriber apps remain muted for the current session.
+/// Platform: Core Audio only drives a process tap once an aggregate device + IOProc reads it.
+/// Excludes both PID object and bundle ID so exclusions survive process-object recreation.
 final class OtherAudioMuteService: OtherAudioMuting, @unchecked Sendable {
-    /// Building a tap is a chain of blocking round trips to coreaudiod, on the same
-    /// HAL a capture session has just perturbed. Off the main thread for the reason
-    /// `requestAccess` is, on a serial queue because a begin and an end must never
-    /// interleave.
+    // Serial background queue: tap creation blocks on coreaudiod and begin/end must not interleave.
     private let queue = DispatchQueue(label: "com.gafiegarcia.scriber.audio-mute")
     private var tapID: AudioObjectID?
     private var aggregateDeviceID: AudioObjectID?
@@ -92,17 +67,8 @@ final class OtherAudioMuteService: OtherAudioMuting, @unchecked Sendable {
         if let tapID { AudioHardwareDestroyProcessTap(tapID) }
     }
 
-    /// Raises the System Audio Recording prompt, by doing the one thing that
-    /// asks for it.
-    ///
-    /// Creating a tap is not the moment macOS checks — driving one is, so without
-    /// this the prompt lands in the middle of a first dictation. Build the same
-    /// aggregate device and IOProc the real mute does, start it, then take it all
-    /// down. Its tap is `.unmuted`, so nothing goes quiet while the question is up.
-    ///
-    /// Deliberately outside the actor and touching no stored state: macOS blocks
-    /// its caller for as long as the prompt is up, and on the main thread that is
-    /// a beachball.
+    /// Platform: macOS triggers System Audio Recording permission on `AudioDeviceStart`, not tap creation.
+    /// Uses an `.unmuted` tap and blocks until answered; call off the main thread.
     nonisolated static func requestAccess() -> OSStatus {
         let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
         description.name = "Scriber audio access check"
@@ -142,7 +108,6 @@ final class OtherAudioMuteService: OtherAudioMuting, @unchecked Sendable {
         }
         defer { AudioDeviceDestroyIOProcID(aggregateID, ioProcID) }
 
-        // The prompt happens here, and this does not return until it is answered.
         let startStatus = AudioDeviceStart(aggregateID, ioProcID)
         if startStatus == noErr { AudioDeviceStop(aggregateID, ioProcID) }
         return startStatus
@@ -185,8 +150,6 @@ final class OtherAudioMuteService: OtherAudioMuting, @unchecked Sendable {
         description.muteBehavior = CATapMuteBehavior.muted
         description.isProcessRestoreEnabled = true
 
-        // Process-object IDs cover the currently running Scriber process. Bundle IDs cover a
-        // freshly recreated Core Audio process object and avoid muting Scriber feedback sounds.
         if let bundleIdentifier = Bundle.main.bundleIdentifier, !bundleIdentifier.isEmpty {
             description.bundleIDs = [bundleIdentifier]
         }

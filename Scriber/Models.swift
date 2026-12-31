@@ -60,12 +60,8 @@ final class DictationRecord {
     }
 }
 
-/// Everything about a deleted dictation that undo needs to rebuild it.
-///
-/// A plain value rather than the model: an undo action outlives the record it
-/// describes, and reading a deleted SwiftData model is a trap. The recording is
-/// named here but lives on disk, held by `AudioRecorder` for as long as this
-/// snapshot can still be used.
+/// Snapshot kept for undo because reading a deleted SwiftData model is unsafe.
+/// Audio stays on disk under `AudioRecorder` for the life of this snapshot.
 struct DeletedDictation: Sendable {
     let id: UUID
     let createdAt: Date
@@ -89,9 +85,7 @@ struct DeletedDictation: Sendable {
         self.audioRelativePath = record.pendingAudioRelativePath
     }
 
-    /// - Parameter keepingAudio: whether the recording was restored to where a
-    ///   record expects it. When it was not, the path is dropped rather than
-    ///   carried, so the row comes back without a Retry that could only fail.
+    /// Drops the audio path when restore failed so the row does not offer a broken Retry.
     func makeRecord(keepingAudio: Bool) -> DictationRecord {
         DictationRecord(
             id: id,

@@ -4,11 +4,6 @@ import SwiftUI
 import ScriberCore
 #endif
 
-/// The dictation shortcut, as presets and one recorded alternative.
-///
-/// Presets and the recorded chord are one choice, not two, so they share a row
-/// group with no divider between them: a divider here would read as two
-/// unrelated settings rather than one shortcut with several ways to name it.
 struct ShortcutPicker: View {
     @Binding var chord: ShortcutChord
     @Binding var customChord: ShortcutChord?
@@ -56,17 +51,8 @@ struct ShortcutPicker: View {
         }
     }
 
-    /// Selecting is the whole interaction: there is no confirm step, because the
-    /// shortcut itself is the confirmation.
-    ///
-    /// Filled rather than tinted. A tint on a bordered button is a wash of accent
-    /// over an almost transparent background, which does not read as chosen next
-    /// to the plain buttons beside it.
-    ///
-    /// Refused while a dictation runs, along with **Record**. Rebinding calls
-    /// `ShortcutTapMachine.reconfigure`, whose `reset` forgets every key believed
-    /// to be down — so a recording started by *holding* the old chord never sees
-    /// its release and never stops from the keyboard.
+    /// Disabled while dictating: `ShortcutTapMachine.reconfigure` resets held-key
+    /// state, stranding a hold-to-dictate recording without a release event.
     @ViewBuilder
     private func choice(_ candidate: ShortcutChord) -> some View {
         let button = Button(candidate.displayName) { chord = candidate }
@@ -82,16 +68,12 @@ struct ShortcutPicker: View {
     }
 }
 
-/// Records a new chord. Shows what is being held while it listens, and the
-/// reason a chord was refused until the next attempt.
 struct ShortcutRecorderButton: View {
     let identifier: String
     @Binding var chord: ShortcutChord
     @Binding var activeRecorderID: String?
     let isCaptureAllowed: Bool
-    /// Bumped when the Settings window closes. A refusal explains a key the user
-    /// just pressed, so it has no business still being there the next time they
-    /// open Settings — the guard that produced it has not gone anywhere.
+    /// Bumped on Settings close to clear stale refusal errors.
     let refusalResetToken: Int
 
     @State private var monitor: Any?
@@ -172,11 +154,7 @@ struct ShortcutRecorderButton: View {
         stopRecording()
     }
 
-    /// Ends the capture exactly as Escape does, and leaves the reason on screen.
-    /// A refusal that only sets the message keeps the local monitor installed
-    /// swallowing every key. Order matters: `stopRecording` never touches `error`
-    /// and `startRecording` is the only thing that clears it, so the reason
-    /// survives until the next attempt.
+    /// Call `stopRecording()` first so the local monitor is removed while `error` stays visible.
     private func reject(_ message: String) {
         stopRecording()
         error = message
@@ -196,28 +174,16 @@ struct ShortcutRecorderButton: View {
     }
 }
 
-/// The chosen shortcut drawn as a key cap that lights up while the key is
-/// actually held, and reports the first time it is pressed.
-///
-/// Listening starts the moment this appears — there is no button to press
-/// first, because the thing being tested is a keypress and asking for a click
-/// before it is one step too many.
-///
-/// The global tap cannot serve this. It refuses to start until setup is
-/// complete, and drops every action until then, so a local monitor is the only
-/// mechanism available before setup ends.
+/// Uses a local monitor because the global event tap does not run until setup completes.
 struct ShortcutKeyCapTester: View {
     let target: ShortcutChord
-    /// Listening stops while a recorder is capturing a custom chord, so the two
-    /// monitors are never installed at once.
+    /// Pauses listening while a recorder holds its own local monitor.
     let isPaused: Bool
     @Binding var isConfirmed: Bool
 
     @State private var monitor: Any?
     @State private var isHeld = false
-    /// The same tracker the global tap uses, so a shortcut bound to one side of
-    /// a modifier is confirmed by that key here too. Comparing the flags alone
-    /// let the left twin pass a test for the right key.
+    /// Tracks key side so left/right modifier twins do not cross-match.
     @State private var heldKeys = HeldModifierKeys()
 
     var body: some View {
@@ -265,11 +231,6 @@ struct ShortcutKeyCapTester: View {
 
     private func start() {
         guard monitor == nil, !isPaused else { return }
-        // Every event is returned except the chord's own key-down. A recorder
-        // capturing a new binding consumes keys on purpose; a page that merely
-        // watches must not, or Tab and Return stop reaching the buttons beside it.
-        // Built once rather than per event: it depends only on `target`, and a
-        // change to that restarts the monitor.
         let matcher = ShortcutMatcher(dictation: target)
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp]) { event in
             let modifiers = KeyModifiers(event.modifierFlags)
@@ -281,30 +242,23 @@ struct ShortcutKeyCapTester: View {
                     && matcher.matches(modifiers: modifiers, keyCode: nil, heldKeys: heldKeys.keys)
                 : event.type == .keyDown
                     && matcher.matches(modifiers: modifiers, keyCode: event.keyCode)
-            // Only on a change. A held key auto-repeats, and both of these are
-            // bindings into the flow's own state.
+            // Update bindings only on transitions; held keys auto-repeat.
             let nowHeld: Bool
             if matched {
                 nowHeld = true
             } else if event.type == .keyUp, event.keyCode == target.keyCode {
                 nowHeld = false
             } else if event.type == .flagsChanged {
-                // Do not: light the cap from `stillHeld` alone. It answers on the
-                // chord's modifiers and never on its key, so `⌃⌥` held on the way
-                // to `⌃⌥D` satisfied it and lit the cap for a chord nobody had
-                // finished pressing. Gated on `isHeld` it can only keep the cap
-                // lit, never light it.
+                // Gate on `isHeld`: `stillHeld` only checks modifiers, so alone it
+                // lights the cap before a chord's key is pressed.
                 nowHeld = isHeld && matcher.stillHeld(modifiers: modifiers, heldKeys: heldKeys.keys)
             } else {
                 nowHeld = isHeld
             }
             if nowHeld != isHeld { isHeld = nowHeld }
             if matched, !isConfirmed { isConfirmed = true }
-            // Platform: an unhandled key-down makes macOS play the user's alert
-            // sound, and nothing downstream answers this one — global matching is
-            // suspended for the whole of this step. A modifier-only chord never
-            // reaches this: it matches on `flagsChanged`, and swallowing one of
-            // those leaves the focused app holding a modifier that is not down.
+            // Platform: consume matched key-downs to suppress the macOS alert beep; never
+            // consume `flagsChanged` or the focused app stays stuck with a modifier held.
             if matched, event.type == .keyDown { return nil }
             return event
         }

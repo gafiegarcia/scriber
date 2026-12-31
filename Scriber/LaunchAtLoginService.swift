@@ -6,22 +6,13 @@ import ServiceManagement
 import ScriberCore
 #endif
 
-/// Whether macOS started Scriber as a login item, rather than the user opening it.
-///
-/// `SMAppService` reports whether the login item is registered and nothing about
-/// the launch in progress, so the only signal is the Apple event AppKit is handling
-/// while it starts — readable only during that handling. Sample at both startup
-/// moments and keep the first answer that is not "nothing was there": sample once
-/// and a launch carrying the marker late looks like one that never carries it.
+/// Platform: `SMAppService` does not report launch cause; only the startup Apple event carries `keyAELaunchedAsLogInItem`.
+/// Sample across startup phases and keep the first non-`noEvent` reading.
 @MainActor
 enum LoginItemLaunch {
     enum Reading: String {
-        /// No Apple event was being handled at that moment. Says nothing about
-        /// the launch, which is exactly why it must be told apart from `no`.
         case noEvent
-        /// An event was there and named a launch macOS made at login.
         case yes
-        /// An event was there and did not.
         case no
     }
 
@@ -30,8 +21,6 @@ enum LoginItemLaunch {
 
     private static let log = Logger(subsystem: "com.gafiegarcia.scriber", category: "window-lifecycle")
 
-    /// Reads the launch event and records what it found. Safe to call more than
-    /// once: a later reading only replaces an earlier one that saw no event.
     static func capture(phase: String) {
         let event = NSAppleEventManager.shared().currentAppleEvent
         let found: Reading
@@ -54,17 +43,12 @@ enum LoginItemLaunch {
     }
 
 #if DEBUG
-    /// Forces the answer, so the background-start path can be exercised without
-    /// restarting the Mac. Without it the only way to reach that path is a real
-    /// login, which is why a broken one went unnoticed for as long as it did.
     static func simulateLoginLaunch() {
         reading = .yes
         isLoginItemLaunch = true
     }
 #endif
 
-    /// Everything the event carries, so a single restart can settle which signal
-    /// is worth trusting instead of one guess per restart.
     private static func describe(_ event: NSAppleEventDescriptor?) -> String {
         guard let event else { return "event=none" }
         var parts = [
@@ -91,9 +75,7 @@ enum LoginItemLaunch {
 }
 
 struct LaunchAtLoginService: Sendable {
-    /// What macOS currently has registered. A plain synchronous read with no
-    /// change notification behind it, which is why the permission refresh polls
-    /// it rather than waiting to be told.
+    /// `SMAppService.status` emits no change notification; callers must poll.
     static var state: LaunchAtLoginState {
         switch SMAppService.mainApp.status {
         case .enabled: .enabled

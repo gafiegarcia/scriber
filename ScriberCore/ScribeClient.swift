@@ -19,9 +19,6 @@ public struct ScribeResult: Decodable, Sendable {
     }
 }
 
-/// Groq's `verbose_json` transcription. `language` is the only reason to ask for
-/// the verbose form, and it arrives as a name — "english" — where ElevenLabs
-/// sends a code, so it is turned into one before it reaches history.
 struct GroqTranscription: Decodable {
     let text: String
     let language: String?
@@ -30,8 +27,6 @@ struct GroqTranscription: Decodable {
         ScribeResult(text: text, languageCode: language.flatMap(Self.languageCode), languageProbability: nil)
     }
 
-    /// An ISO 639-1 code for a language Whisper names in English, or the value
-    /// itself when it already is one. Nil for a name nothing here recognises.
     static func languageCode(_ value: String) -> String? {
         let name = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !name.isEmpty else { return nil }
@@ -51,7 +46,6 @@ public struct ScribeRequest: Sendable {
     public let languageCode: String
     public let noVerbatim: Bool
     public let keyterms: [String]
-    /// The recording's length in seconds, which sets how long transcribing it may take.
     public let audioDuration: TimeInterval
 
     public var provider: TranscriptionProvider { model.provider }
@@ -83,21 +77,13 @@ public struct ElevenLabsSubscriptionUsage: Codable, Equatable, Sendable {
     public let resetAt: Date?
     public let fetchedAt: Date
 
-    // Known and unfixed: on an account that has topped up, this clamp may read an
-    // overage as nothing left — an empty bar and 0% sitting above a caption that
-    // says extended usage is available. Whether ElevenLabs reports a top-up by
-    // raising `character_limit` or by letting `character_count` climb past it is
-    // undocumented, and nobody has seen the response from such an account. A free
-    // account cannot produce one, so this stays until someone can look.
+    // Known and unfixed: undocumented whether top-ups raise `character_limit` or
+    // let `character_count` exceed it, so overage may clamp to 0.
     public var remainingCredits: Int { max(0, totalCredits - usedCredits) }
     public var shouldBlockDictation: Bool {
         remainingCredits == 0 && !canExtendCredits
     }
 
-    /// Remaining credits as a whole percentage, or nil when there is no total to
-    /// measure against. 0 and 100 are reserved for genuinely empty and genuinely
-    /// full, so a sliver either way rounds to 1 and 99 instead of reading as the
-    /// endpoint it has not reached.
     public var remainingPercentage: Int? {
         guard totalCredits > 0 else { return nil }
         if remainingCredits == 0 { return 0 }
@@ -106,12 +92,7 @@ public struct ElevenLabsSubscriptionUsage: Codable, Equatable, Sendable {
         return min(99, max(1, rounded))
     }
 
-    /// The tier written as the plan's name, or nil when ElevenLabs sent no tier
-    /// to name. ElevenLabs sends a snake_case identifier rather than a label —
-    /// `growing_business` — and several of its tiers carry the date they were
-    /// introduced, as in `scale_2024_08_10` and `grant_tier_1_2025_07_23`. That
-    /// date names the plan's vintage rather than the plan, so a trailing
-    /// year-month-day is dropped.
+    /// Drops trailing `_YYYY_MM_DD` vintage suffixes (e.g., `scale_2024_08_10`).
     public var planName: String? {
         var words = tier.split(separator: "_").map(String.init)
         if words.count > 3 {
@@ -187,8 +168,6 @@ public enum ScribeError: LocalizedError, Sendable {
     case invalidKeyterm(String)
     case authentication(TranscriptionProvider)
     case authorization(String)
-    /// ElevenLabs only. Groq bills a paid plan afterwards and holds no balance
-    /// to run out of.
     case insufficientCredits
     case invalidRequest(String)
     case rateLimited(TranscriptionProvider)
@@ -197,29 +176,13 @@ public enum ScribeError: LocalizedError, Sendable {
     case network(String)
     case timedOut
 
-    /// Also the caption of the Transcription failed pill, which gives it one
-    /// truncated line.
-    ///
-    /// Measured: the pill is 460 points wide and a caption that carries the row
-    /// past that loses the rest to an ellipsis. "ElevenLabs is temporarily
-    /// unavailable." wanted 485; the longest that fits is "ElevenLabs rate limit
-    /// exceeded" at 448. Length in characters does not predict this — measure a
-    /// new caption by adding it to `PillFitAudit`'s samples for a run of
-    /// `./scripts/smoke.sh`, which reports the width its row needs. "ElevenLabs"
-    /// is the longer provider name, so a caption that fits with it fits with Groq.
-    ///
-    /// Only Scriber's own fixed text needs measuring. Anything carrying a
-    /// provider's own words truncates by design, and the three cases the
-    /// credentials pill takes — `authentication`, `authorization`,
-    /// `insufficientCredits` — draw no caption at all.
+    /// Measured: pill is 460 pt ("ElevenLabs rate limit exceeded" = 448 pt fits;
+    /// "ElevenLabs is temporarily unavailable." = 485 pt). Check new strings via `PillFitAudit` in `./scripts/smoke.sh`.
     public var errorDescription: String? {
         switch self {
         case .invalidKeyterm(let term): "Invalid keyterm: \(term)"
         case .authentication(let provider): "\(provider.displayName) rejected this API key. Check that it is correct and enabled."
         case .authorization(let message): message
-        // A history row says why the dictation failed and stops there. What to do
-        // about it is the pill's and the window banner's job, and neither of them
-        // is read from a row weeks later.
         case .insufficientCredits: "No ElevenLabs credits left"
         case .invalidRequest(let message): message
         case .rateLimited(let provider): "\(provider.displayName) rate limit exceeded"
@@ -247,39 +210,20 @@ public enum ScribeError: LocalizedError, Sendable {
 }
 
 public struct ScribeClient: Sendable {
-    /// How long one transcription may take in total, across every attempt and
-    /// every backoff between them. A dictation that has not come back inside this
-    /// has failed, and its row is retryable.
-    ///
-    /// 90 seconds for every ten minutes of audio, and never less than 90.
-    /// Processing is not what this pays for: Scribe v2 has answered 20 minutes of
-    /// 64 kbps mono AAC in 18 seconds end to end, and 1 minute in 3.
-    /// The headroom is for a slow uplink and the retries, which resend the whole
-    /// file each time.
+    /// Total deadline across retries/backoffs (90 s per 10 min, min 90 s).
+    /// Measured: Scribe v2 answered 20 min of 64 kbps AAC in 18 s (1 min in 3 s); headroom covers slow uplinks and resends.
     public static func transcriptionBudget(forAudioDuration duration: TimeInterval) -> TimeInterval {
         max(90, 90 * duration / 600)
     }
 
-    /// How long a transcription request may go without receiving a byte. Scribe
-    /// sends nothing while it processes the upload, so this has to outlast the
-    /// processing, which grows with the audio: 30 seconds for every ten minutes,
-    /// and never less than 30. The longest silence seen was 15 seconds, for 20
-    /// minutes of audio.
+    /// Per-request silence timeout (30 s per 10 min, min 30 s).
+    /// Measured: longest processing silence was 15 s for 20 min of audio.
     static func transcriptionIdleTimeout(forAudioDuration duration: TimeInterval) -> TimeInterval {
         max(30, 30 * duration / 600)
     }
 
-    /// Bounded deliberately. `URLSession.shared` carries a resource timeout of
-    /// seven days, so a Wi-Fi that accepts the connection and never answers — a
-    /// captive portal, a hotel, a router with no route beyond it — left a
-    /// dictation transcribing with no end in sight and its request alive behind.
-    ///
-    /// The session for the small requests: the key check and the credit
-    /// reading. A recording is uploaded on a session of its own, which
-    /// `takeTranscriptionSession` hands out. The resource timeout is only a
-    /// backstop sized to the longest recording: a transcription's own budget is
-    /// enforced by `withDeadline`, and each request carries its own idle
-    /// timeout, which overrides the session's in either direction.
+    /// Non-upload requests only. Bounded because `URLSession.shared` uses a 7-day
+    /// resource timeout, which hangs indefinitely on blackhole Wi-Fi.
     private static let session = URLSession(configuration: boundedConfiguration(.default))
 
     private static func boundedConfiguration(_ configuration: URLSessionConfiguration) -> URLSessionConfiguration {
@@ -291,28 +235,16 @@ public struct ScribeClient: Sendable {
         return configuration
     }
 
-    // Platform: a URLSession moves to HTTP/3 once a response has told it the
-    // server offers it, and has no setting that forbids that. An ephemeral
-    // session starts without that knowledge, so its first connection is
-    // HTTP/2, and it keeps using that connection for as long as it stays open.
-    // The app's other sessions having learned HTTP/3 does not carry over.
-    //
-    // Measured: over HTTP/3 a 6.7 MB recording took 9 to 126 s to upload to
-    // ElevenLabs and to another Google-fronted host, on two unrelated
-    // carriers, against 2 s over HTTP/2 and 1 to 5 s over HTTP/3 to hosts
-    // outside Google. The connection's own statistics put it on ECN marks:
-    // 0 to 7 of them on the 2 s uploads, 160 to 2,400 on the slow ones, with
-    // no loss. A warmed connection was still HTTP/2 after 100 s idle.
-    //
-    // Do not: move the upload back onto the shared session to save the
-    // handshake. That is what sent recordings over HTTP/3.
+    // Platform: URLSession upgrades to HTTP/3 once advertised with no opt-out; ephemeral
+    // sessions ignore prior alt-svc state and stay on the opened HTTP/2 connection.
+    // Measured: 6.7 MB uploads via HTTP/3 took 9–126 s (160–2,400 ECN marks, no loss) to
+    // ElevenLabs/Google-fronted hosts vs 2 s on HTTP/2 (0–7 marks; still HTTP/2 after 100 s idle)
+    // and 1–5 s on HTTP/3 to non-Google hosts. Do not move uploads onto `session`.
     private static func makeTranscriptionSession() -> URLSession {
         URLSession(configuration: boundedConfiguration(.ephemeral))
     }
 
-    /// How long after `prepareConnection` its connection is still used. Past
-    /// this the upload opens its own, because a warmed session that had to
-    /// reconnect would do so over HTTP/3.
+    /// Past this an upload opens a fresh session; a reconnected warm session would upgrade to HTTP/3.
     static let warmConnectionLifetime: TimeInterval = 90
 
     static func usesWarmConnection(openedAt: Date, now: Date) -> Bool {
@@ -323,9 +255,7 @@ public struct ScribeClient: Sendable {
         initialState: nil
     )
 
-    /// Opens the HTTP/2 connection the coming upload will use, so the handshake
-    /// is over before the user stops talking. Sends no key and spends nothing:
-    /// the request is refused, and the connection it opened is the point.
+    /// Warms the HTTP/2 connection before recording ends (unauthenticated HEAD; spends no credits).
     public func prepareConnection(to provider: TranscriptionProvider) async {
         let session = Self.makeTranscriptionSession()
         let superseded = Self.warmSession.withLock { warm in
@@ -340,8 +270,6 @@ public struct ScribeClient: Sendable {
         _ = try? await session.data(for: request)
     }
 
-    /// The session for one upload: the warmed one while it is fresh, otherwise
-    /// a new one. Either way the caller owns it and invalidates it.
     private static func takeTranscriptionSession() -> (session: URLSession, warm: Bool) {
         let warm = warmSession.withLock { warm in
             defer { warm = nil }
@@ -352,18 +280,13 @@ public struct ScribeClient: Sendable {
         return (makeTranscriptionSession(), false)
     }
 
-    /// A recording longer than this is not sent again by itself after a
-    /// timeout. A provider bills a request it finished whether or not the
-    /// answer was waited for, so each repeat of a long one is a full charge.
+    /// Long recordings are not auto-retried after a timeout: providers still bill completed requests.
     static let automaticRetryLimit: TimeInterval = 60
 
     static func timeoutEndsAttempts(forAudioDuration duration: TimeInterval) -> Bool {
         duration > automaticRetryLimit
     }
 
-    /// Runs `operation`, and cancels it with `ScribeError.timedOut` if it is still
-    /// running at `deadline`. A canceled dictation's request is left to finish,
-    /// so this is also what bounds how long one can outlive its pill.
     static func withDeadline<T: Sendable>(
         _ deadline: Date,
         _ operation: @escaping @Sendable () async throws -> T
@@ -388,8 +311,6 @@ public struct ScribeClient: Sendable {
         string: "https://api.elevenlabs.io/v1/speech-to-text/transcripts/00000000-0000-0000-0000-000000000000"
     )!
     private static let groqEndpoint = URL(string: "https://api.groq.com/openai/v1/audio/transcriptions")!
-    /// Lists the models the key can use. Reading it authenticates the key and
-    /// transcribes nothing.
     private let groqValidationEndpoint = URL(string: "https://api.groq.com/openai/v1/models")!
 
     private static func transcriptionEndpoint(for provider: TranscriptionProvider) -> URL {
@@ -401,12 +322,9 @@ public struct ScribeClient: Sendable {
 
     public init() {}
 
-    /// The most keyterms the user can add. Scribe accepts 1,000, but past 100 it
-    /// bills every request as at least 20 seconds of audio, which a dictation of
-    /// a few seconds pays several times over.
+    /// Scribe accepts 1,000 keyterms, but past 100 bills every request as at least 20 s of audio.
     public static let keytermLimit = 100
 
-    /// The user's keyterms with `term` added, validated as Settings stores them.
     public static func addingKeyterm(_ term: String, to keyterms: [String]) throws -> [String] {
         let validated = try validateKeyterms(keyterms + [term])
         guard validated.count <= keytermLimit else {
@@ -415,8 +333,6 @@ public struct ScribeClient: Sendable {
         return validated
     }
 
-    /// Validates keyterms against what Scribe itself accepts, which is looser
-    /// than `keytermLimit`.
     public static func validateKeyterms(_ keyterms: [String]) throws -> [String] {
         guard keyterms.count <= 1_000 else {
             throw ScribeError.invalidRequest("Scribe accepts at most 1,000 keyterms.")
@@ -485,14 +401,12 @@ public struct ScribeClient: Sendable {
             subscriptionUsage = nil
             subscriptionUsageAccessDenied = error.invalidatesAPIKey
         } catch {
-            // User/subscription access has its own optional API-key scope. The STT
-            // check below remains authoritative for whether Scriber can dictate.
+            // Subscription scope is optional; the STT check below is authoritative.
             subscriptionUsage = nil
             subscriptionUsageAccessDenied = false
         }
 
-        // Query a deliberately nonexistent transcript so validation exercises the
-        // Speech-to-Text scope without uploading audio or consuming API credits.
+        // Nonexistent transcript exercises the STT scope without uploading audio or spending credits.
         var request = URLRequest(url: validationEndpoint, timeoutInterval: 20)
         request.httpMethod = "GET"
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -531,13 +445,9 @@ public struct ScribeClient: Sendable {
     }
 
     static func apiKeyValidationError(statusCode: Int, data: Data) -> ScribeError? {
-        // The sentinel transcript must not exist. These responses mean the request
-        // passed authentication and Speech-to-Text authorization before lookup.
+        // 2xx/400/404/422 mean auth and STT scope passed for the sentinel transcript ID.
         guard !(200..<300).contains(statusCode), ![400, 404, 422].contains(statusCode) else { return nil }
-        // A key refused over quota is a key that authenticated, so it passes here
-        // too. Whether there is credit to dictate with is the subscription
-        // reading's to answer, and calling this one invalid is what latched
-        // `.invalid` on a credential with nothing wrong with it.
+        // Quota refusal still proves the key authenticated; don't latch `.invalid`.
         if Self.exhaustsCredits(statusCode: statusCode, data: data) { return nil }
         switch statusCode {
         case 401:
@@ -556,20 +466,14 @@ public struct ScribeClient: Sendable {
         }
     }
 
-    /// `permitsRetry` is asked before every attempt after the first. A dictation
-    /// canceled mid-transcription answers false: the attempt already sent is
-    /// left to finish because it is billed either way, but a fresh one would
-    /// spend the user's credit on a recording they have just abandoned.
+    /// `permitsRetry` skips new attempts after cancellation while letting the already-billed one finish.
     public func transcribe(
         _ input: ScribeRequest,
         run: Int = 0,
         onAttempt: @escaping @Sendable (Int, TimeInterval?) async -> Void,
         permitsRetry: @escaping @Sendable () async -> Bool = { true }
     ) async throws -> ScribeResult {
-        // Legacy: builds before `keytermLimit` let the user save up to 1,000
-        // keyterms, so transcription holds a list only to Scribe's own limits.
-        // Holding it to `keytermLimit` would fail every dictation of anyone who
-        // saved more. The live code can no longer produce such a list.
+        // Legacy: pre-`keytermLimit` builds allowed up to 1,000 keyterms; keep accepting them here.
         let keyterms = input.provider.acceptsKeyterms ? try Self.validateKeyterms(input.keyterms) : []
         let delays: [TimeInterval] = [3, 5]
         var lastError: Error?
@@ -577,9 +481,7 @@ public struct ScribeClient: Sendable {
         let deadline = Date.now.addingTimeInterval(Self.transcriptionBudget(forAudioDuration: input.audioDuration))
 
         for attempt in 1...3 {
-            // Asked again on the way out of the wait, not only on the way in. A
-            // cancellation arriving during the backoff has to stop the attempt
-            // that wait was for, and the check below has already passed by then.
+            // Re-check after backoff in case cancellation arrived while waiting.
             if attempt > 1, await permitsRetry() == false { break }
             guard Date.now < deadline else {
                 Self.log.notice("transcribe budget spent run=\(run, privacy: .public) attempts=\(attempt - 1, privacy: .public)")
@@ -608,21 +510,14 @@ public struct ScribeClient: Sendable {
                     throw error
                 }
                 let delay = delays[attempt - 1]
-                // No point waiting out a backoff the budget cannot afford.
                 guard Date.now.addingTimeInterval(delay) < deadline else { throw ScribeError.timedOut }
                 await onAttempt(attempt, delay)
-                // Nothing is in flight during a backoff, so a cancellation
-                // arriving inside one has nothing to wait for. Ending the wait
-                // then rather than serving it out stops an abandoned run
-                // outliving the pill that abandoned it by several seconds.
                 guard await waitBeforeRetry(delay, permitsRetry: permitsRetry) else { break }
             }
         }
         throw lastError ?? ScribeError.serviceUnavailable(input.provider)
     }
 
-    /// Names the failure without quoting it. Messages can carry an endpoint or a
-    /// server's own prose; a category cannot, and it is what a bug report needs.
     private static func kind(of error: Error) -> String {
         switch error {
         case ScribeError.timedOut: "timedOut"
@@ -637,8 +532,6 @@ public struct ScribeClient: Sendable {
         }
     }
 
-    /// Waits in slices so the cancellation is noticed while the wait is running,
-    /// not only once it is over. Returns false when the wait was abandoned.
     private func waitBeforeRetry(
         _ delay: TimeInterval,
         permitsRetry: @escaping @Sendable () async -> Bool
@@ -728,10 +621,7 @@ public struct ScribeClient: Sendable {
         }
     }
 
-    /// Groq bills a paid plan after the fact and keeps no balance, so nothing it
-    /// sends means out of credits: a paid plan's spend limit is refused as a 400
-    /// carrying Groq's own sentence, which says so. Its 498 is the flex tier out
-    /// of capacity — busy, not refused.
+    /// Groq bills post-hoc (spend limits arrive as 400), and 498 means flex-tier capacity unavailable.
     static func transcriptionError(
         provider: TranscriptionProvider,
         statusCode: Int,
@@ -773,18 +663,11 @@ public struct ScribeClient: Sendable {
         try JSONDecoder().decode(ElevenLabsSubscriptionUsage.self, from: data)
     }
 
-    /// Says what happened in Scriber's voice. The old text appended Apple's
-    /// sentence to one that already said the same thing, and it claimed the user
-    /// was offline for a Wi-Fi that routes but never answers.
     static func networkError(_ error: Error, provider: TranscriptionProvider) -> ScribeError {
         let unreachable = ScribeError.network("Could not reach \(provider.displayName)")
         guard let error = error as? URLError else { return unreachable }
         return switch error.code {
-        // Do not: let this drift from the pre-flight refusal in
-        // `transcribeCurrentRecord` (`AppCoordinator.swift`), which writes the
-        // same sentence; the two disagreed until today. That guard takes every
-        // dictation started with no route, leaving this the narrow case where the
-        // path monitor is satisfied and the request still cannot connect.
+        // Keep aligned with the offline pre-flight message in `transcribeCurrentRecord` (`AppCoordinator.swift`).
         case .notConnectedToInternet: .network("No internet connection")
         case .networkConnectionLost: .network("The connection was lost")
         case .timedOut: .timedOut
@@ -797,10 +680,7 @@ public struct ScribeClient: Sendable {
         return [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .dnsLookupFailed].contains(error.code)
     }
 
-    /// The machine-readable code in an error body, which ElevenLabs carries as
-    /// `detail.code` and, on older responses, `detail.status`, and Groq as
-    /// `error.code` or `error.type`. A short code word, never the server's prose,
-    /// so it is safe to log.
+    /// Short machine-readable error code (safe to log, unlike server prose).
     static func errorMarker(data: Data) -> String? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         if let detail = object["detail"] as? [String: Any] {
@@ -812,10 +692,8 @@ public struct ScribeClient: Sendable {
         return nil
     }
 
-    /// Platform: an exhausted quota comes back as 401, not the 402 ElevenLabs'
-    /// error reference documents, and says which it is only in the body. Read from
-    /// the status code alone it is indistinguishable from a revoked key — which is
-    /// what once marked a working key invalid the moment the credits ran out.
+    /// Platform: ElevenLabs returns 401 (not the documented 402) when quota is
+    /// exhausted, so inspect the body to avoid marking a working key invalid.
     static func exhaustsCredits(statusCode: Int, data: Data) -> Bool {
         if statusCode == 402 { return true }
         guard statusCode == 401 || statusCode == 403 else { return false }
@@ -824,8 +702,6 @@ public struct ScribeClient: Sendable {
         return message.contains("quota") || message.contains("credits remaining")
     }
 
-    /// The provider's own sentence: ElevenLabs' under `detail`, Groq's under
-    /// `error.message`.
     static func errorMessage(data: Data) -> String? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         if let detail = object["detail"] as? String { return detail }
@@ -848,9 +724,6 @@ public struct ScribeClient: Sendable {
     }
 }
 
-/// Logs where one transcription request spent its time — connecting, uploading
-/// the recording, and waiting for the provider to answer — so a slow dictation
-/// says whether the network or the service was slow.
 private final class TranscriptionTimingLog: NSObject, URLSessionTaskDelegate, Sendable {
     let run: Int
     let attempt: Int
