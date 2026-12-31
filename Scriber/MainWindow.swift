@@ -1,19 +1,24 @@
 import AppKit
+import Observation
 import SwiftData
 import SwiftUI
 #if SWIFT_PACKAGE
 import ScriberCore
 #endif
 
+@MainActor @Observable
+private final class DictationCountBox {
+    var count = 0
+}
+
 struct MainWindowView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(AppRuntime.self) private var runtime
-    @Query(sort: \DictationRecord.createdAt, order: .reverse) private var records: [DictationRecord]
     @State private var workspace: Workspace = .dictation
     @State private var searchQuery = ""
-    @State private var showingRecovery = false
     @StateObject private var toasts = ToastPresenter()
     @State private var searchAction = SearchDictationHistoryAction()
+    @State private var countBox = DictationCountBox()
     @FocusState private var searchFocused: Bool
 
     /// Armed on close, consumed on `didBecomeKey` (not `onAppear`, which runs before key)
@@ -23,42 +28,10 @@ struct MainWindowView: View {
     /// Armed on close so expired records sweep once per presentation, not on every app switch.
     @State private var sweepsOnPresentation = true
 
-    /// Read via `mainWindowIsOnScreen`, which also checks live AppKit visibility.
     @State private var isMainWindowPresented = false
 
-    private var recoveryConditions: [RecoveryCondition] {
-        RecoveryConditions.current(
-            onboardingDismissed: runtime.preferences.onboardingDismissed,
-            servicesEnabled: runtime.preferences.servicesEnabled,
-            permission: runtime.coordinator.permissionReadiness,
-            credential: runtime.coordinator.credentialReadiness,
-            creditsResetAt: runtime.coordinator.creditsResetAt
-        )
-    }
-
-    /// Hides in-flight jobs (inserted early for crash recovery) except explicit retries;
-    /// owned here so the toolbar count and list stay in sync.
-    private var visibleRecords: [DictationRecord] {
-        // Closed Window scenes stay subscribed to SwiftData; skipping offscreen work
-        // avoids rebuilding rows after each dictation (measured: ~370 ms stall).
-        guard mainWindowIsOnScreen else { return [] }
-        return records.filter {
-            $0.transcriptionState != .transcribing
-                || runtime.coordinator.retryingRecordID == $0.id
-        }
-    }
-
-    /// State drives reactivity on reopen; the live check covers SwiftUI content rebuilds
-    /// that happen after the window is already key (with no further `didBecomeKey`).
-    private var mainWindowIsOnScreen: Bool {
-        if isMainWindowPresented { return true }
-        return NSApp.windows.contains { AppWindowIdentity.isMainWindow($0) && $0.isVisible }
-    }
-
     var body: some View {
-        // Compute once so the list and toolbar count don't scan `records` twice.
-        let visible = visibleRecords
-        return workspaceContent(visible)
+        workspaceContent
             // SwiftUI enforces maxWidth only with `.windowResizability(.contentSize)`;
             // AppKit limits alone let drags exceed it until the next activation.
             .frame(
@@ -81,11 +54,7 @@ struct MainWindowView: View {
                         Text(workspace.title)
                             .font(.headline)
 
-                        // Do not count `visible` alone: it is empty while closed, so the toolbar
-                        // sizes for "0 dictations" and clips the real count 12pt into the traffic lights.
-                        Text(Self.dictationCountLabel(mainWindowIsOnScreen ? visible.count : records.count))
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("dictation-count")
+                        DictationCountLabel(box: countBox)
                     }
                     // Prevent the toolbar from truncating the workspace title.
                     .fixedSize()
@@ -98,7 +67,7 @@ struct MainWindowView: View {
                 DefaultToolbarItem(kind: .search, placement: .primaryAction)
 
                 ToolbarItem(placement: .primaryAction) {
-                    if !recoveryConditions.isEmpty { recoveryControl }
+                    RecoveryToolbarControl(openOnboarding: openOnboardingIfNeeded)
                 }
             }
             .searchFocused($searchFocused)
@@ -131,38 +100,16 @@ struct MainWindowView: View {
             .onChange(of: runtime.preferences.onboardingDismissed) { _, _ in openOnboardingIfNeeded() }
     }
 
-    private var recoveryControl: some View {
-        Button {
-            showingRecovery = true
-        } label: {
-            // Keep default toolbar button styling; `.plain` drops metrics and hover highlight.
-            Image(systemName: "exclamationmark.circle.fill")
-                .foregroundStyle(.orange)
-        }
-        .help("Scriber needs attention")
-        .accessibilityLabel("Scriber needs attention")
-        .accessibilityIdentifier("recovery-conditions")
-        .popover(isPresented: $showingRecovery, arrowEdge: .bottom) {
-            RecoveryConditionsPopover(conditions: recoveryConditions) { condition in
-                showingRecovery = false
-                guard let destination = condition.kind.settingsDestination else {
-                    return openOnboardingIfNeeded()
-                }
-                runtime.coordinator.openSettingsWindow(destination: destination)
-            }
-        }
-    }
-
     @ViewBuilder
-    private func workspaceContent(_ visible: [DictationRecord]) -> some View {
+    private var workspaceContent: some View {
         switch workspace {
         case .dictation:
-            DictationHistoryView(records: visible, searchQuery: searchQuery)
+            DictationWorkspaceContent(
+                searchQuery: searchQuery,
+                isMainWindowPresented: isMainWindowPresented,
+                countBox: countBox
+            )
         }
-    }
-
-    private static func dictationCountLabel(_ count: Int) -> String {
-        return "\(count) \(count == 1 ? "dictation" : "dictations")"
     }
 
     @MainActor
@@ -188,6 +135,97 @@ struct MainWindowView: View {
         NSApp.setActivationPolicy(.regular)
         openWindow(id: "onboarding")
         NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
+/// Owns `@Query` so SwiftData saves update only the list and count label, not `MainWindowView`'s toolbar.
+private struct DictationWorkspaceContent: View {
+    @Environment(AppRuntime.self) private var runtime
+    @Query(sort: \DictationRecord.createdAt, order: .reverse) private var records: [DictationRecord]
+    let searchQuery: String
+    let isMainWindowPresented: Bool
+    let countBox: DictationCountBox
+
+    /// State drives reactivity on reopen; the live check covers SwiftUI content rebuilds
+    /// that happen after the window is already key (with no further `didBecomeKey`).
+    private var mainWindowIsOnScreen: Bool {
+        if isMainWindowPresented { return true }
+        return NSApp.windows.contains { AppWindowIdentity.isMainWindow($0) && $0.isVisible }
+    }
+
+    /// Hides in-flight jobs (inserted early for crash recovery) except explicit retries;
+    /// owned here so the toolbar count and list stay in sync.
+    private var visibleRecords: [DictationRecord] {
+        // Closed Window scenes stay subscribed to SwiftData; skipping offscreen work
+        // avoids rebuilding rows after each dictation (measured: ~370 ms stall).
+        guard mainWindowIsOnScreen else { return [] }
+        return records.filter {
+            $0.transcriptionState != .transcribing
+                || runtime.coordinator.retryingRecordID == $0.id
+        }
+    }
+
+    var body: some View {
+        // Compute once so the list and toolbar count don't scan `records` twice.
+        let visible = visibleRecords
+        // Do not count `visible` alone: it is empty while closed, so the toolbar
+        // sizes for "0 dictations" and clips the real count 12pt into the traffic lights.
+        let displayCount = mainWindowIsOnScreen ? visible.count : records.count
+        return DictationHistoryView(records: visible, searchQuery: searchQuery)
+            .onChange(of: displayCount, initial: true) { _, count in
+                if countBox.count != count { countBox.count = count }
+            }
+    }
+}
+
+private struct DictationCountLabel: View {
+    let box: DictationCountBox
+
+    var body: some View {
+        Text("\(box.count) \(box.count == 1 ? "dictation" : "dictations")")
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("dictation-count")
+    }
+}
+
+/// Isolated so credit/readiness refreshes don't re-evaluate `MainWindowView`'s toolbar.
+private struct RecoveryToolbarControl: View {
+    @Environment(AppRuntime.self) private var runtime
+    let openOnboarding: () -> Void
+    @State private var showingRecovery = false
+
+    private var conditions: [RecoveryCondition] {
+        RecoveryConditions.current(
+            onboardingDismissed: runtime.preferences.onboardingDismissed,
+            servicesEnabled: runtime.preferences.servicesEnabled,
+            permission: runtime.coordinator.permissionReadiness,
+            credential: runtime.coordinator.credentialReadiness,
+            creditsResetAt: runtime.coordinator.creditsResetAt
+        )
+    }
+
+    var body: some View {
+        if !conditions.isEmpty {
+            Button {
+                showingRecovery = true
+            } label: {
+                // Keep default toolbar button styling; `.plain` drops metrics and hover highlight.
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(.orange)
+            }
+            .help("Scriber needs attention")
+            .accessibilityLabel("Scriber needs attention")
+            .accessibilityIdentifier("recovery-conditions")
+            .popover(isPresented: $showingRecovery, arrowEdge: .bottom) {
+                RecoveryConditionsPopover(conditions: conditions) { condition in
+                    showingRecovery = false
+                    guard let destination = condition.kind.settingsDestination else {
+                        return openOnboarding()
+                    }
+                    runtime.coordinator.openSettingsWindow(destination: destination)
+                }
+            }
+        }
     }
 }
 
