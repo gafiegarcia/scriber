@@ -13,6 +13,7 @@ struct MainWindowView: View {
     @State private var searchQuery = ""
     @State private var showingRecovery = false
     @StateObject private var toasts = ToastPresenter()
+    @State private var searchAction = SearchDictationHistoryAction()
     @FocusState private var searchFocused: Bool
 
     /// Armed on close, consumed on `didBecomeKey` (not `onAppear`, which runs before key)
@@ -101,7 +102,7 @@ struct MainWindowView: View {
                 }
             }
             .searchFocused($searchFocused)
-            .focusedSceneValue(\.searchDictationHistoryAction, { searchFocused = true })
+            .focusedSceneValue(\.searchDictationHistoryAction, searchAction)
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
                 guard let window = note.object as? NSWindow,
                       AppWindowIdentity.isMainWindow(window) else { return }
@@ -117,6 +118,7 @@ struct MainWindowView: View {
                 isMainWindowPresented = false
             }
             .onAppear {
+                searchAction.perform = { searchFocused = true }
                 runtime.coordinator.registerSettingsWindowOpener { openWindow(id: "settings") }
                 openOnboardingIfNeeded()
                 // Cover SwiftUI content rebuilds when the window is already key (no `didBecomeKey`).

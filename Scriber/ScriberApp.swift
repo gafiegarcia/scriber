@@ -638,7 +638,7 @@ private struct MainWindowCommands: Commands {
                 .keyboardShortcut(",", modifiers: .command)
         }
         CommandGroup(after: .textEditing) {
-            Button("Search Dictations") { searchDictationHistory?() }
+            Button("Search Dictations") { searchDictationHistory?.perform?() }
                 .keyboardShortcut("f", modifiers: .command)
                 .disabled(searchDictationHistory == nil)
         }

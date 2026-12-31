@@ -20,12 +20,23 @@ enum MainWindowLayout {
     static let defaultHeight: CGFloat = 640
 }
 
+/// Reference-compared so `MainWindowView` body updates don't invalidate `MainWindowCommands`
+/// and make SwiftUI reinstall the main menu while it is open.
+@MainActor
+final class SearchDictationHistoryAction: Equatable {
+    var perform: (() -> Void)?
+
+    nonisolated static func == (lhs: SearchDictationHistoryAction, rhs: SearchDictationHistoryAction) -> Bool {
+        lhs === rhs
+    }
+}
+
 struct SearchDictationHistoryActionKey: FocusedValueKey {
-    typealias Value = () -> Void
+    typealias Value = SearchDictationHistoryAction
 }
 
 extension FocusedValues {
-    var searchDictationHistoryAction: (() -> Void)? {
+    var searchDictationHistoryAction: SearchDictationHistoryAction? {
         get { self[SearchDictationHistoryActionKey.self] }
         set { self[SearchDictationHistoryActionKey.self] = newValue }
     }
